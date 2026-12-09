@@ -21,9 +21,11 @@ RUN groupadd --gid 10001 slicer \
     && chown 10001:10001 /work
 
 COPY app.py .
+COPY config/ /app/config/
 COPY tests/fixtures/cube.stl /tmp/prusaslicer-smoke-cube.stl
 
 RUN mkdir -p /tmp/prusaslicer-smoke/home/.config /tmp/prusaslicer-smoke/home/.cache /tmp/prusaslicer-smoke/tmp /tmp/prusaslicer-smoke/config/vendor \
+    && cp /app/config/PrusaSlicer.ini /tmp/prusaslicer-smoke/config/ \
     && cp /usr/share/PrusaSlicer/profiles/PrusaResearch.ini /tmp/prusaslicer-smoke/config/vendor/ \
     && cp /usr/share/PrusaSlicer/profiles/PrusaResearch.idx /tmp/prusaslicer-smoke/config/vendor/ \
     && HOME=/tmp/prusaslicer-smoke/home TMPDIR=/tmp/prusaslicer-smoke/tmp \

@@ -51,7 +51,8 @@ this unauthenticated service outside a private, trusted network.
 
 The image installs Debian Trixie's exact `prusa-slicer=2.9.2+dfsg-1` package.
 The package supplies the matching Prusa Research configuration bundle. The
-service copies that bundle into a fresh per-request data directory and selects
+service copies that bundle into a fresh per-request data directory, seeds the
+app config with the installed MK4 0.4 variant, and selects
 `Original Prusa MK4 0.4 nozzle`, `0.15mm SPEED @MK4 0.4`, and `Prusament PLA`.
 It does not set infill values, so the pinned Prusa print preset's defaults
 remain in effect. The Docker build runs an actual sample slice and checks the

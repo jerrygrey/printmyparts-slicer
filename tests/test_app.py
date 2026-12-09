@@ -92,12 +92,15 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         captured_command: list[str] = []
         captured_environment: dict[str, str] = {}
         copied_profiles: set[str] = set()
+        copied_app_config: str = ""
 
         async def fake_exec(*command: str, **kwargs: object) -> FakeProcess:
+            nonlocal copied_app_config
             captured_command.extend(command)
             captured_environment.update(kwargs["env"])
             config_dir = Path(command[command.index("--datadir") + 1])
             copied_profiles.update(path.name for path in (config_dir / "vendor").iterdir())
+            copied_app_config = (config_dir / "PrusaSlicer.ini").read_text()
             output_index = command.index("--output") + 1
             Path(command[output_index]).write_bytes(b"; test gcode\nG28\n")
             return FakeProcess()
@@ -131,6 +134,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("DATABASE_URL", captured_environment)
         self.assertEqual(captured_environment["LANG"], "C.UTF-8")
         self.assertEqual(copied_profiles, {"PrusaResearch.ini", "PrusaResearch.idx"})
+        self.assertEqual(copied_app_config, app.APP_CONFIG_TEMPLATE.read_text())
 
     async def test_rejects_oversized_file(self) -> None:
         with patch.object(app, "MAX_UPLOAD_BYTES", 4), patch.object(app, "MAX_REQUEST_BYTES", 1024):

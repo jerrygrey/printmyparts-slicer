@@ -23,6 +23,7 @@ MAX_CONCURRENT_SLICES = 1
 CHUNK_SIZE = 64 * 1024
 WORK_DIR = Path(os.environ.get("SLICER_TMP_DIR", "/tmp"))
 PROFILE_BUNDLE_DIR = Path("/usr/share/PrusaSlicer/profiles")
+APP_CONFIG_TEMPLATE = Path(__file__).parent / "config" / "PrusaSlicer.ini"
 SLICE_SEMAPHORE_KEY = web.AppKey("slice_semaphore", asyncio.Semaphore)
 
 
@@ -82,6 +83,7 @@ async def _slice_model(request: web.Request) -> web.Response:
             temp_files_dir.mkdir(mode=0o700)
             vendor_dir = config_dir / "vendor"
             vendor_dir.mkdir(parents=True, mode=0o700)
+            shutil.copyfile(APP_CONFIG_TEMPLATE, config_dir / "PrusaSlicer.ini")
             for suffix in ("ini", "idx"):
                 shutil.copyfile(
                     PROFILE_BUNDLE_DIR / f"PrusaResearch.{suffix}",
@@ -214,6 +216,8 @@ def main() -> None:
     for suffix in ("ini", "idx"):
         if not (PROFILE_BUNDLE_DIR / f"PrusaResearch.{suffix}").is_file():
             raise SystemExit(f"Required Prusa Research profile file is missing: {suffix}.")
+    if not APP_CONFIG_TEMPLATE.is_file():
+        raise SystemExit("Required PrusaSlicer app config template is missing.")
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     web.run_app(create_app(), host="0.0.0.0", port=8080, access_log=None)
 

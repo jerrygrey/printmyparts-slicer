@@ -57,7 +57,8 @@ app config with the installed MK4 0.4 variant, and selects
 `Prusament PLA @PG` material profile.
 It does not set infill values, so the pinned Prusa print preset's defaults
 remain in effect. The Docker build runs an actual sample slice and checks the
-resolved configuration for those selected preset IDs.
+resolved print preset; PrusaSlicer rejects missing or incompatible printer
+and material profiles during that slice.
 
 ## Development
 

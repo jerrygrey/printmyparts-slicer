@@ -75,7 +75,8 @@ async def _slice_model(request: web.Request) -> web.Response:
             work_dir = Path(temp_dir)
             home_dir = work_dir / "home"
             temp_files_dir = work_dir / "tmp"
-            home_dir.mkdir(mode=0o700)
+            (home_dir / ".cache").mkdir(parents=True, mode=0o700)
+            (home_dir / ".config").mkdir(mode=0o700)
             temp_files_dir.mkdir(mode=0o700)
             input_path = work_dir / f"model{extension}"
             output_path = work_dir / "result.gcode"
@@ -105,8 +106,6 @@ async def _slice_model(request: web.Request) -> web.Response:
 
             command = [
                 SLICER_COMMAND,
-                "--datadir",
-                str(work_dir / "config"),
                 "--printer-profile",
                 PRINTER_PROFILE,
                 "--print-profile",
@@ -120,7 +119,6 @@ async def _slice_model(request: web.Request) -> web.Response:
                 str(output_path),
                 str(input_path),
             ]
-            (work_dir / "config").mkdir(mode=0o700)
             environment = {
                 "HOME": str(home_dir),
                 "TMPDIR": str(temp_files_dir),

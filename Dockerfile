@@ -23,10 +23,9 @@ RUN groupadd --gid 10001 slicer \
 COPY app.py .
 COPY tests/fixtures/cube.stl /tmp/prusaslicer-smoke-cube.stl
 
-RUN mkdir -p /tmp/prusaslicer-smoke/home /tmp/prusaslicer-smoke/tmp /tmp/prusaslicer-smoke/config \
+RUN mkdir -p /tmp/prusaslicer-smoke/home/.config /tmp/prusaslicer-smoke/home/.cache /tmp/prusaslicer-smoke/tmp \
     && HOME=/tmp/prusaslicer-smoke/home TMPDIR=/tmp/prusaslicer-smoke/tmp \
        prusa-slicer \
-         --datadir /tmp/prusaslicer-smoke/config \
          --printer-profile "Original Prusa MK4 0.4 nozzle" \
          --print-profile "0.15mm SPEED @MK4 0.4" \
          --material-profile "Prusament PLA" \

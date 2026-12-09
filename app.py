@@ -22,6 +22,7 @@ TERMINATION_GRACE_SECONDS = 5
 MAX_CONCURRENT_SLICES = 1
 CHUNK_SIZE = 64 * 1024
 WORK_DIR = Path(os.environ.get("SLICER_TMP_DIR", "/tmp"))
+PROFILE_BUNDLE_DIR = Path("/usr/share/PrusaSlicer/profiles")
 SLICE_SEMAPHORE_KEY = web.AppKey("slice_semaphore", asyncio.Semaphore)
 
 
@@ -75,9 +76,17 @@ async def _slice_model(request: web.Request) -> web.Response:
             work_dir = Path(temp_dir)
             home_dir = work_dir / "home"
             temp_files_dir = work_dir / "tmp"
+            config_dir = work_dir / "config"
             (home_dir / ".cache").mkdir(parents=True, mode=0o700)
             (home_dir / ".config").mkdir(mode=0o700)
             temp_files_dir.mkdir(mode=0o700)
+            vendor_dir = config_dir / "vendor"
+            vendor_dir.mkdir(parents=True, mode=0o700)
+            for suffix in ("ini", "idx"):
+                shutil.copyfile(
+                    PROFILE_BUNDLE_DIR / f"PrusaResearch.{suffix}",
+                    vendor_dir / f"PrusaResearch.{suffix}",
+                )
             input_path = work_dir / f"model{extension}"
             output_path = work_dir / "result.gcode"
             stderr_path = work_dir / "slicer.stderr"
@@ -106,6 +115,8 @@ async def _slice_model(request: web.Request) -> web.Response:
 
             command = [
                 SLICER_COMMAND,
+                "--datadir",
+                str(config_dir),
                 "--printer-profile",
                 PRINTER_PROFILE,
                 "--print-profile",
@@ -200,6 +211,9 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     if shutil.which(SLICER_COMMAND) is None:
         raise SystemExit(f"Required executable {SLICER_COMMAND!r} is not installed.")
+    for suffix in ("ini", "idx"):
+        if not (PROFILE_BUNDLE_DIR / f"PrusaResearch.{suffix}").is_file():
+            raise SystemExit(f"Required Prusa Research profile file is missing: {suffix}.")
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     web.run_app(create_app(), host="0.0.0.0", port=8080, access_log=None)
 

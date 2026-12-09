@@ -51,11 +51,17 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         app.WORK_DIR = Path(self.temp_dir.name)
+        self.original_profile_dir = app.PROFILE_BUNDLE_DIR
+        app.PROFILE_BUNDLE_DIR = Path(self.temp_dir.name) / "profiles"
+        app.PROFILE_BUNDLE_DIR.mkdir()
+        (app.PROFILE_BUNDLE_DIR / "PrusaResearch.ini").write_text("profiles\n")
+        (app.PROFILE_BUNDLE_DIR / "PrusaResearch.idx").write_text("index\n")
         self.client = TestClient(TestServer(app.create_app()))
         await self.client.start_server()
 
     async def asyncTearDown(self) -> None:
         await self.client.close()
+        app.PROFILE_BUNDLE_DIR = self.original_profile_dir
         self.temp_dir.cleanup()
 
     async def test_healthz(self) -> None:
@@ -85,10 +91,13 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_success_uses_fixed_profiles_and_returns_gcode(self) -> None:
         captured_command: list[str] = []
         captured_environment: dict[str, str] = {}
+        copied_profiles: set[str] = set()
 
         async def fake_exec(*command: str, **kwargs: object) -> FakeProcess:
             captured_command.extend(command)
             captured_environment.update(kwargs["env"])
+            config_dir = Path(command[command.index("--datadir") + 1])
+            copied_profiles.update(path.name for path in (config_dir / "vendor").iterdir())
             output_index = command.index("--output") + 1
             Path(command[output_index]).write_bytes(b"; test gcode\nG28\n")
             return FakeProcess()
@@ -121,6 +130,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("--threads", captured_command)
         self.assertNotIn("DATABASE_URL", captured_environment)
         self.assertEqual(captured_environment["LANG"], "C.UTF-8")
+        self.assertEqual(copied_profiles, {"PrusaResearch.ini", "PrusaResearch.idx"})
 
     async def test_rejects_oversized_file(self) -> None:
         with patch.object(app, "MAX_UPLOAD_BYTES", 4), patch.object(app, "MAX_REQUEST_BYTES", 1024):

@@ -33,7 +33,7 @@ RUN mkdir -p /tmp/prusaslicer-smoke/home/.config /tmp/prusaslicer-smoke/home/.ca
          --datadir /tmp/prusaslicer-smoke/config \
          --printer-profile "Original Prusa MK4 0.4 nozzle" \
          --print-profile "0.15mm SPEED @MK4 0.4" \
-         --material-profile "Prusament PLA" \
+         --material-profile "Prusament PLA @PG" \
          --threads 1 \
          --export-gcode \
          --output /tmp/prusaslicer-smoke/cube.gcode \
@@ -41,7 +41,7 @@ RUN mkdir -p /tmp/prusaslicer-smoke/home/.config /tmp/prusaslicer-smoke/home/.ca
     && test -s /tmp/prusaslicer-smoke/cube.gcode \
     && grep -Fq 'print_settings_id = 0.15mm SPEED @MK4 0.4' /tmp/prusaslicer-smoke/cube.gcode \
     && grep -Fq 'printer_settings_id = Original Prusa MK4 0.4 nozzle' /tmp/prusaslicer-smoke/cube.gcode \
-    && grep -Fq 'filament_settings_id = Prusament PLA' /tmp/prusaslicer-smoke/cube.gcode \
+    && grep -Fq 'filament_settings_id = Prusament PLA @PG' /tmp/prusaslicer-smoke/cube.gcode \
     && rm -rf /tmp/prusaslicer-smoke /tmp/prusaslicer-smoke-cube.stl
 
 USER 10001:10001

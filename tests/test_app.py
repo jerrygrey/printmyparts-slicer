@@ -1,0 +1,195 @@
+import asyncio
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from aiohttp import FormData
+from aiohttp.test_utils import TestClient, TestServer
+
+import app
+
+
+def upload_data(filename: str, contents: bytes, content_type: str = "application/octet-stream") -> FormData:
+    data = FormData()
+    data.add_field("file", contents, filename=filename, content_type=content_type)
+    return data
+
+
+class FakeProcess:
+    def __init__(self, returncode: int = 0) -> None:
+        self.returncode = returncode
+
+    async def wait(self) -> int:
+        return self.returncode
+
+    def send_signal(self, _: int) -> None:
+        pass
+
+    def kill(self) -> None:
+        pass
+
+
+class TimeoutProcess(FakeProcess):
+    def __init__(self) -> None:
+        super().__init__()
+        self.wait_count = 0
+        self.killed = False
+
+    async def wait(self) -> int:
+        self.wait_count += 1
+        if self.wait_count <= 2:
+            await asyncio.Event().wait()
+        return self.returncode
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        app.WORK_DIR = Path(self.temp_dir.name)
+        self.original_profile_dir = app.PROFILE_BUNDLE_DIR
+        app.PROFILE_BUNDLE_DIR = Path(self.temp_dir.name) / "profiles"
+        app.PROFILE_BUNDLE_DIR.mkdir()
+        (app.PROFILE_BUNDLE_DIR / "PrusaResearch.ini").write_text("profiles\n")
+        (app.PROFILE_BUNDLE_DIR / "PrusaResearch.idx").write_text("index\n")
+        self.client = TestClient(TestServer(app.create_app()))
+        await self.client.start_server()
+
+    async def asyncTearDown(self) -> None:
+        await self.client.close()
+        app.PROFILE_BUNDLE_DIR = self.original_profile_dir
+        self.temp_dir.cleanup()
+
+    async def test_healthz(self) -> None:
+        response = await self.client.get("/healthz")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"status": "ok"})
+
+    async def test_requires_multipart_request(self) -> None:
+        response = await self.client.post("/v1/slice", data=b"not multipart")
+        self.assertEqual(response.status, 415)
+        self.assertEqual((await response.json())["error"], "Content-Type must be multipart/form-data.")
+
+    async def test_rejects_unsupported_extension(self) -> None:
+        response = await self.client.post(
+            "/v1/slice",
+            data=upload_data("model.obj", b"model"),
+        )
+        self.assertEqual(response.status, 415)
+
+    async def test_rejects_additional_multipart_fields(self) -> None:
+        data = upload_data("model.stl", b"solid model\nendsolid model\n")
+        data.add_field("settings", "infill=100%")
+        response = await self.client.post("/v1/slice", data=data)
+        self.assertEqual(response.status, 400)
+        self.assertIn("exactly one", (await response.json())["error"])
+
+    async def test_success_uses_fixed_profiles_and_returns_gcode(self) -> None:
+        captured_command: list[str] = []
+        captured_environment: dict[str, str] = {}
+        copied_profiles: set[str] = set()
+        copied_app_config: str = ""
+
+        async def fake_exec(*command: str, **kwargs: object) -> FakeProcess:
+            nonlocal copied_app_config
+            captured_command.extend(command)
+            captured_environment.update(kwargs["env"])
+            config_dir = Path(command[command.index("--datadir") + 1])
+            copied_profiles.update(path.name for path in (config_dir / "vendor").iterdir())
+            copied_app_config = (config_dir / "PrusaSlicer.ini").read_text()
+            output_index = command.index("--output") + 1
+            Path(command[output_index]).write_bytes(b"; test gcode\nG28\n")
+            return FakeProcess()
+
+        with (
+            patch.object(app.asyncio, "create_subprocess_exec", side_effect=fake_exec),
+            patch.dict(os.environ, {"DATABASE_URL": "must-not-reach-slicer"}),
+        ):
+            response = await self.client.post(
+                "/v1/slice",
+                data=upload_data("model.stl", b"solid model\nendsolid model\n", "model/stl"),
+            )
+
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.content_type, "application/octet-stream")
+        self.assertEqual(await response.read(), b"; test gcode\nG28\n")
+        self.assertEqual(captured_command[0], app.SLICER_COMMAND)
+        self.assertEqual(
+            captured_command[
+                captured_command.index("--printer-profile") + 1
+            ],
+            app.PRINTER_PROFILE,
+        )
+        self.assertEqual(captured_command[captured_command.index("--print-profile") + 1], app.PRINT_PROFILE)
+        self.assertEqual(
+            captured_command[captured_command.index("--material-profile") + 1],
+            app.MATERIAL_PROFILE,
+        )
+        self.assertIn("--export-gcode", captured_command)
+        self.assertIn("--threads", captured_command)
+        self.assertNotIn("DATABASE_URL", captured_environment)
+        self.assertEqual(captured_environment["LANG"], "C.UTF-8")
+        self.assertEqual(copied_profiles, {"PrusaResearch.ini", "PrusaResearch.idx"})
+        self.assertEqual(copied_app_config, app.APP_CONFIG_TEMPLATE.read_text())
+
+    async def test_rejects_oversized_file(self) -> None:
+        with patch.object(app, "MAX_UPLOAD_BYTES", 4), patch.object(app, "MAX_REQUEST_BYTES", 1024):
+            response = await self.client.post(
+                "/v1/slice",
+                data=upload_data("model.stl", b"12345", "model/stl"),
+            )
+        self.assertEqual(response.status, 413)
+
+    async def test_maps_slicer_failure_to_bad_gateway(self) -> None:
+        async def failing_exec(*_: str, **__: object) -> FakeProcess:
+            return FakeProcess(returncode=1)
+
+        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=failing_exec):
+            response = await self.client.post(
+                "/v1/slice",
+                data=upload_data("model.3mf", b"not actually a 3mf"),
+            )
+        self.assertEqual(response.status, 502)
+        self.assertIn("PrusaSlicer failed", (await response.json())["error"])
+
+    async def test_returns_gateway_error_when_output_is_missing(self) -> None:
+        async def no_output_exec(*_: str, **__: object) -> FakeProcess:
+            return FakeProcess()
+
+        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=no_output_exec):
+            response = await self.client.post(
+                "/v1/slice",
+                data=upload_data("model.stl", b"solid model\nendsolid model\n", "model/stl"),
+            )
+        self.assertEqual(response.status, 502)
+        self.assertEqual(
+            (await response.json())["error"],
+            "PrusaSlicer completed without producing G-code.",
+        )
+
+    async def test_terminates_timed_out_slice(self) -> None:
+        process = TimeoutProcess()
+
+        async def hanging_exec(*_: str, **__: object) -> TimeoutProcess:
+            return process
+
+        with (
+            patch.object(app.asyncio, "create_subprocess_exec", side_effect=hanging_exec),
+            patch.object(app, "SLICE_TIMEOUT_SECONDS", 0.01),
+            patch.object(app, "TERMINATION_GRACE_SECONDS", 0.01),
+        ):
+            response = await self.client.post(
+                "/v1/slice",
+                data=upload_data("model.stl", b"solid model\nendsolid model\n", "model/stl"),
+            )
+
+        self.assertEqual(response.status, 504)
+        self.assertTrue(process.killed)
+
+
+if __name__ == "__main__":
+    unittest.main()

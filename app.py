@@ -17,6 +17,8 @@ MATERIAL_PROFILE = "Prusament PLA @PG"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 64 * 1024
 MAX_OUTPUT_BYTES = 100 * 1024 * 1024
+UPLOAD_TIMEOUT_SECONDS = 30
+UPLOAD_TIMEOUT_MESSAGE = "Upload exceeded the 30 second time limit."
 SLICE_TIMEOUT_SECONDS = 180
 TERMINATION_GRACE_SECONDS = 5
 MAX_CONCURRENT_SLICES = 1
@@ -59,9 +61,13 @@ async def slice_model(request: web.Request) -> web.Response:
 
 
 async def _slice_model(request: web.Request) -> web.Response:
+    upload_deadline = asyncio.get_running_loop().time() + UPLOAD_TIMEOUT_SECONDS
     try:
-        multipart = await request.multipart()
-        part = await multipart.next()
+        async with asyncio.timeout_at(upload_deadline):
+            multipart = await request.multipart()
+            part = await multipart.next()
+    except TimeoutError:
+        return json_error(408, UPLOAD_TIMEOUT_MESSAGE, close=True)
     except (AssertionError, ValueError, web.HTTPBadRequest):
         return json_error(400, "Malformed multipart request.", close=True)
 
@@ -95,20 +101,23 @@ async def _slice_model(request: web.Request) -> web.Response:
 
             upload_size = 0
             try:
-                with input_path.open("wb") as upload:
-                    while True:
-                        chunk = await part.read_chunk(CHUNK_SIZE)
-                        if not chunk:
-                            break
-                        upload_size += len(chunk)
-                        if upload_size > MAX_UPLOAD_BYTES:
-                            return json_error(413, "Upload exceeds the 25 MiB file limit.", close=True)
-                        upload.write(chunk)
+                async with asyncio.timeout_at(upload_deadline):
+                    with input_path.open("wb") as upload:
+                        while True:
+                            chunk = await part.read_chunk(CHUNK_SIZE)
+                            if not chunk:
+                                break
+                            upload_size += len(chunk)
+                            if upload_size > MAX_UPLOAD_BYTES:
+                                return json_error(413, "Upload exceeds the 25 MiB file limit.", close=True)
+                            upload.write(chunk)
 
-                if upload_size == 0:
-                    return json_error(400, "The uploaded file is empty.")
+                    if upload_size == 0:
+                        return json_error(400, "The uploaded file is empty.")
 
-                extra_part = await multipart.next()
+                    extra_part = await multipart.next()
+            except TimeoutError:
+                return json_error(408, UPLOAD_TIMEOUT_MESSAGE, close=True)
             except (AssertionError, ValueError, web.HTTPBadRequest):
                 return json_error(400, "Malformed multipart request.", close=True)
 

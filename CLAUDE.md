@@ -73,3 +73,4 @@ This file contains a growing ruleset that improves over time. **At session start
 
 1. [CODE] Always use the vendor bundle's file name (`PrusaResearch`), not its `repo_id` (`prusa-fff`), in `config/PrusaSlicer.ini` vendor sections - because PrusaSlicer otherwise silently slices with default printer and filament presets.
 2. [PROCESS] Always add new dependency ecosystems to `.github/dependabot.yml` - because dependency versions should be checked automatically.
+3. [PROCESS] Always open a separate pull request for each unrelated change, on its own branch from `main` - because the user wants to review and merge changes independently.

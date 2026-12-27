@@ -6,7 +6,8 @@ import signal
 import tempfile
 from pathlib import Path
 
-from aiohttp import web
+from aiohttp import BodyPartReader, web
+from aiohttp.http_exceptions import BadHttpMessage
 
 
 LOGGER = logging.getLogger("slicer")
@@ -76,10 +77,10 @@ async def _slice_model(request: web.Request) -> web.Response:
             part = await multipart.next()
     except TimeoutError:
         return json_error(408, UPLOAD_TIMEOUT_MESSAGE, close=True)
-    except (AssertionError, ValueError, web.HTTPBadRequest):
+    except (AssertionError, ValueError, BadHttpMessage, web.HTTPBadRequest):
         return json_error(400, "Malformed multipart request.", close=True)
 
-    if part is None or part.name != "file" or not part.filename:
+    if not isinstance(part, BodyPartReader) or part.name != "file" or not part.filename:
         return json_error(400, "Provide one uploaded file in the 'file' field.")
 
     extension = Path(part.filename).suffix.lower()
@@ -126,7 +127,7 @@ async def _slice_model(request: web.Request) -> web.Response:
                     extra_part = await multipart.next()
             except TimeoutError:
                 return json_error(408, UPLOAD_TIMEOUT_MESSAGE, close=True)
-            except (AssertionError, ValueError, web.HTTPBadRequest):
+            except (AssertionError, ValueError, BadHttpMessage, web.HTTPBadRequest):
                 return json_error(400, "Malformed multipart request.", close=True)
 
             if extra_part is not None:

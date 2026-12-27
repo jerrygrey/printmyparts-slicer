@@ -131,6 +131,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("--export-gcode", captured_command)
         self.assertIn("--threads", captured_command)
+        self.assertIn("--binary-gcode=0", captured_command)
         self.assertNotIn("DATABASE_URL", captured_environment)
         self.assertEqual(captured_environment["LANG"], "C.UTF-8")
         self.assertEqual(copied_profiles, {"PrusaResearch.ini", "PrusaResearch.idx"})

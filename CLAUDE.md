@@ -70,3 +70,5 @@ This file contains a growing ruleset that improves over time. **At session start
 
 ## Learned Rules
 <!-- New rules are appended below this line. Do not edit above this section. -->
+
+1. [CODE] Always use the vendor bundle's file name (`PrusaResearch`), not its `repo_id` (`prusa-fff`), in `config/PrusaSlicer.ini` vendor sections - because PrusaSlicer otherwise silently slices with default printer and filament presets.

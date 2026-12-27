@@ -127,6 +127,7 @@ async def _slice_model(request: web.Request) -> web.Response:
                 MATERIAL_PROFILE,
                 "--threads",
                 "2",
+                "--binary-gcode=0",
                 "--export-gcode",
                 "--output",
                 str(output_path),

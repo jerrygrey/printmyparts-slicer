@@ -81,6 +81,27 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status, 415)
 
+    async def test_rejects_malformed_multipart_parts(self) -> None:
+        file_part = b'--B\r\nContent-Disposition: form-data; name="file"; filename="model.stl"\r\n\r\nsolid\r\n'
+        bodies = {
+            "invalid header": b"--B\r\ninvalid header\r\n\r\nsolid\r\n--B--\r\n",
+            "invalid header in second part": file_part + b"--B\r\ninvalid header\r\n\r\nx\r\n--B--\r\n",
+            "overlong header": b"--B\r\nX-Long: " + b"a" * 20000 + b"\r\n\r\nsolid\r\n--B--\r\n",
+            "nested multipart": (
+                b"--B\r\nContent-Type: multipart/mixed; boundary=C\r\n\r\n"
+                b"--C\r\n\r\nsolid\r\n--C--\r\n--B--\r\n"
+            ),
+        }
+        for name, body in bodies.items():
+            with self.subTest(name):
+                response = await self.client.post(
+                    "/v1/slice",
+                    data=body,
+                    headers={"Content-Type": "multipart/form-data; boundary=B"},
+                )
+                self.assertEqual(response.status, 400)
+                self.assertIn("error", await response.json())
+
     async def test_rejects_additional_multipart_fields(self) -> None:
         data = upload_data("model.stl", b"solid model\nendsolid model\n")
         data.add_field("settings", "infill=100%")

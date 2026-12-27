@@ -3,9 +3,7 @@
 Read this entire file before starting any task.
 
 ## Tech Stack
-- **Backend API:** Python with FastAPI
-- **Background jobs:** Celery
-- **Message broker:** RabbitMQ
+- **Backend API:** Python with aiohttp
 - **Slicing engine:** PrusaSlicer
 - **Deployment:** Docker
 - **CI/CD:** GitHub Actions

@@ -145,6 +145,23 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(response.status, 413)
 
+    async def test_stalled_upload_times_out_and_frees_the_slicer(self) -> None:
+        part_header = b'--B\r\nContent-Disposition: form-data; name="file"; filename="model.stl"\r\n\r\n'
+        for sent in (b"", part_header + b"solid"):
+            with self.subTest(sent=sent), patch.object(app, "UPLOAD_TIMEOUT_SECONDS", 0.1):
+                reader, writer = await asyncio.open_connection(self.client.host, self.client.port)
+                writer.write(
+                    b"POST /v1/slice HTTP/1.1\r\nHost: slicer\r\nContent-Length: 1000\r\n"
+                    b"Content-Type: multipart/form-data; boundary=B\r\n\r\n" + sent
+                )
+                status_line = await asyncio.wait_for(reader.readline(), timeout=5)
+                self.assertIn(b" 408 ", status_line)
+
+                response = await self.client.post("/v1/slice", data=upload_data("model.obj", b"model"))
+                self.assertEqual(response.status, 415)
+                writer.close()
+                await writer.wait_closed()
+
     async def test_maps_slicer_failure_to_bad_gateway(self) -> None:
         async def failing_exec(*_: str, **__: object) -> FakeProcess:
             return FakeProcess(returncode=1)

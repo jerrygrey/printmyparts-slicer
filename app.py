@@ -36,14 +36,6 @@ def json_error(status: int, message: str, *, close: bool = False) -> web.Respons
     return response
 
 
-def slicer_error(stderr_path: Path, fallback: str) -> web.Response:
-    detail = stderr_path.read_bytes()[-2048:].decode("utf-8", errors="replace").strip()
-    detail = detail.replace(str(stderr_path.parent), "<workdir>")
-    if detail:
-        return json_error(502, f"PrusaSlicer failed: {detail[-1200:]}")
-    return json_error(502, fallback)
-
-
 async def healthz(_: web.Request) -> web.Response:
     return web.json_response({"status": "ok"})
 
@@ -194,10 +186,14 @@ async def _slice_model(request: web.Request) -> web.Response:
                 return json_error(503, "PrusaSlicer is unavailable.")
 
             if process.returncode != 0:
-                return slicer_error(stderr_path, "PrusaSlicer failed to slice the uploaded model.")
+                detail = stderr_path.read_bytes()[-2048:].decode("utf-8", errors="replace").strip()
+                detail = detail.replace(str(work_dir), "<workdir>")
+                if detail:
+                    return json_error(502, f"PrusaSlicer failed: {detail[-1200:]}")
+                return json_error(502, "PrusaSlicer failed to slice the uploaded model.")
 
             if not output_path.is_file():
-                return slicer_error(stderr_path, "PrusaSlicer completed without producing G-code.")
+                return json_error(502, "PrusaSlicer completed without producing G-code.")
 
             output_size = output_path.stat().st_size
             if output_size == 0:

@@ -189,23 +189,6 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             "PrusaSlicer completed without producing G-code.",
         )
 
-    async def test_reports_slicer_message_when_output_is_missing(self) -> None:
-        async def outside_volume_exec(*_: str, **kwargs: object) -> FakeProcess:
-            kwargs["stderr"].write(b"All objects are outside of the print volume.\n")
-            kwargs["stderr"].flush()
-            return FakeProcess()
-
-        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=outside_volume_exec):
-            response = await self.client.post(
-                "/v1/slice",
-                data=upload_data("model.stl", b"solid model\nendsolid model\n", "model/stl"),
-            )
-        self.assertEqual(response.status, 502)
-        self.assertEqual(
-            (await response.json())["error"],
-            "PrusaSlicer failed: All objects are outside of the print volume.",
-        )
-
     async def test_terminates_timed_out_slice(self) -> None:
         process = TimeoutProcess()
 

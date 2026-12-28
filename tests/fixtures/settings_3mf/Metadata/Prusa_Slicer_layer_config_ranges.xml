@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<objects>
+  <object id="1">
+    <range min_z="0" max_z="50">
+      <option opt_key="fill_density">100%</option>
+    </range>
+  </object>
+</objects>

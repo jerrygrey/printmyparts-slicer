@@ -1,7 +1,9 @@
 import asyncio
+import io
 import os
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,10 +13,32 @@ from aiohttp.test_utils import TestClient, TestServer
 import app
 
 
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+THREEMF_MODEL_FILE = "3D/3dmodel.model"
+
+
 def upload_data(filename: str, contents: bytes, content_type: str = "application/octet-stream") -> FormData:
     data = FormData()
     data.add_field("file", contents, filename=filename, content_type=content_type)
     return data
+
+
+def read_fixtures(directory: str) -> dict[str, bytes]:
+    root = FIXTURES_DIR / directory
+    files: dict[str, bytes] = {}
+    for path in root.rglob("*"):
+        if path.is_file():
+            name = path.relative_to(root).as_posix()
+            files[name] = path.read_bytes()
+    return files
+
+
+def threemf_data(files: dict[str, bytes], compression: int = zipfile.ZIP_DEFLATED) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression) as archive:
+        for name, contents in files.items():
+            archive.writestr(name, contents)
+    return buffer.getvalue()
 
 
 class FakeProcess:
@@ -183,14 +207,67 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 writer.close()
                 await writer.wait_closed()
 
+    async def test_3mf_reaches_slicer_with_geometry_only(self) -> None:
+        files = read_fixtures("settings_3mf")
+        original_model = files[THREEMF_MODEL_FILE].decode()
+        expected = read_fixtures("geometry_3mf")
+        sliced_files: dict[str, bytes] = {}
+
+        async def fake_exec(*command: str, **_: object) -> FakeProcess:
+            with zipfile.ZipFile(command[-1]) as archive:
+                for name in archive.namelist():
+                    sliced_files[name] = archive.read(name) + b"\n"
+            output_index = command.index("--output") + 1
+            Path(command[output_index]).write_bytes(b"G28\n")
+            return FakeProcess()
+
+        for encoding in ("utf-8", "utf-16"):
+            with self.subTest(encoding):
+                sliced_files.clear()
+                model = original_model.replace("utf-8", encoding)
+                files[THREEMF_MODEL_FILE] = model.encode(encoding)
+                contents = threemf_data(files)
+                with patch.object(app.asyncio, "create_subprocess_exec", side_effect=fake_exec):
+                    response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
+                self.assertEqual(response.status, 200)
+                self.assertEqual(sliced_files, expected)
+
+    async def test_rejects_invalid_3mf(self) -> None:
+        files = read_fixtures("settings_3mf")
+        model = files[THREEMF_MODEL_FILE]
+        invalid_models = read_fixtures("invalid")
+        not_a_zip = (FIXTURES_DIR / "cube.stl").read_bytes()
+        unclosed_xml = threemf_data({THREEMF_MODEL_FILE: invalid_models["unclosed.model"]})
+        unknown_encoding = threemf_data({THREEMF_MODEL_FILE: invalid_models["unknown_encoding.model"]})
+        duplicate_file = threemf_data({THREEMF_MODEL_FILE: model, "3D\\3dmodel.model": model})
+        unsupported_compression = threemf_data(files, zipfile.ZIP_LZMA)
+        too_large = threemf_data(files)
+        uploads = {
+            "not a zip": not_a_zip,
+            "no element": unclosed_xml,
+            "unknown encoding": unknown_encoding,
+            "Duplicate file": duplicate_file,
+            "Unsupported compression": unsupported_compression,
+            "256 MiB limit": too_large,
+        }
+        for reason, contents in uploads.items():
+            with self.subTest(reason), patch.object(app, "MAX_UNPACKED_3MF_BYTES", 100):
+                response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
+                self.assertEqual(response.status, 400)
+                error = (await response.json())["error"]
+                self.assertIn("Invalid 3MF file", error)
+                self.assertIn(reason, error)
+
     async def test_maps_slicer_failure_to_bad_gateway(self) -> None:
+        cube_stl = (FIXTURES_DIR / "cube.stl").read_bytes()
+
         async def failing_exec(*_: str, **__: object) -> FakeProcess:
             return FakeProcess(returncode=1)
 
         with patch.object(app.asyncio, "create_subprocess_exec", side_effect=failing_exec):
             response = await self.client.post(
                 "/v1/slice",
-                data=upload_data("model.3mf", b"not actually a 3mf"),
+                data=upload_data("model.stl", cube_stl),
             )
         self.assertEqual(response.status, 502)
         self.assertIn("PrusaSlicer failed", (await response.json())["error"])

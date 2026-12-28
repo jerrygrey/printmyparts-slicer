@@ -21,7 +21,7 @@ Example:
 ```sh
 curl -fS \
   -F 'file=@part.stl;type=model/stl' \
-  http://prusa-slicer:8080/v1/slice \
+  http://slicer:8080/v1/slice \
   -o part.gcode
 ```
 

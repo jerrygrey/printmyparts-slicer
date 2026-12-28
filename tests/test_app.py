@@ -253,7 +253,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app.asyncio, "create_subprocess_exec", side_effect=failing_exec):
             response = await self.client.post(
                 "/v1/slice",
-                data=upload_data("model.stl", b"not actually an stl"),
+                data=upload_data("model.stl", (FIXTURES_DIR / "cube.stl").read_bytes()),
             )
         self.assertEqual(response.status, 502)
         self.assertIn("PrusaSlicer failed", (await response.json())["error"])

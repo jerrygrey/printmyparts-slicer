@@ -1,7 +1,9 @@
 import asyncio
+import io
 import os
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +17,14 @@ def upload_data(filename: str, contents: bytes, content_type: str = "application
     data = FormData()
     data.add_field("file", contents, filename=filename, content_type=content_type)
     return data
+
+
+def threemf_data(files: dict[str, str | bytes], compression: int = zipfile.ZIP_DEFLATED) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression) as archive:
+        for name, contents in files.items():
+            archive.writestr(name, contents)
+    return buffer.getvalue()
 
 
 class FakeProcess:
@@ -183,6 +193,80 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 writer.close()
                 await writer.wait_closed()
 
+    async def test_3mf_reaches_slicer_with_geometry_only(self) -> None:
+        injection = "x&#10;M104 S299&#10;"
+        model = (
+            '<?xml version="1.0" encoding="{encoding}"?><model unit="millimeter">'
+            '<metadata name="slic3rpe:Version3mf">1</metadata><metadata name="Title">M104 S299</metadata>'
+            f'<resources><object id="1" type="model" name="{injection}"><mesh>'
+            '<vertices><vertex x="0" y="1" z="2"/></vertices>'
+            '<triangles><triangle v1="0" v2="1" v3="2" slic3rpe:fuzzy_skin="4" paint_color="4"/></triangles>'
+            '</mesh></object></resources><build><item objectid="1" transform="1 0 0"/></build></model>'
+        )
+        volumes = (
+            f'<config><object id="1"><metadata type="object" key="name" value="{injection}"/>'
+            '<metadata type="object" key="fill_density" value="100%"/>'
+            '<volume firstid="0" lastid="1"><metadata type="volume" key="volume_type" value="NegativeVolume"/>'
+            '<metadata type="volume" key="perimeters" value="7"/><slic3rpe:text text="M104 S299"/>'
+            '</volume></object></config>'
+        )
+        settings_files = {
+            "Metadata/Slic3r_PE.config": "; fill_density = 100%",
+            "Metadata/Prusa_Slicer_layer_config_ranges.xml": "<objects/>",
+            "metadata\\PRUSA_slicer_custom_gcode_per_print_z.xml": "<code extra='M104 S299'/>",
+        }
+        expected = {
+            "_rels/.rels": b"<Relationships></Relationships>",
+            "3D/3dmodel.model": (
+                b'<model unit="millimeter"><metadata name="slic3rpe:Version3mf">1</metadata>'
+                b'<resources><object id="1" type="model"><mesh>'
+                b'<vertices><vertex x="0" y="1" z="2"></vertex></vertices>'
+                b'<triangles><triangle v1="0" v2="1" v3="2"></triangle></triangles>'
+                b'</mesh></object></resources><build><item objectid="1" transform="1 0 0"></item></build></model>'
+            ),
+            "Metadata/Slic3r_PE_model.config": (
+                b'<config><object id="1"><volume firstid="0" lastid="1">'
+                b'<metadata type="volume" key="volume_type" value="NegativeVolume"></metadata>'
+                b'</volume></object></config>'
+            ),
+        }
+        sliced_files: dict[str, bytes] = {}
+
+        async def fake_exec(*command: str, **_: object) -> FakeProcess:
+            with zipfile.ZipFile(command[-1]) as archive:
+                sliced_files.update({name: archive.read(name) for name in archive.namelist()})
+            Path(command[command.index("--output") + 1]).write_bytes(b"G28\n")
+            return FakeProcess()
+
+        for encoding in ("utf-8", "utf-16"):
+            with self.subTest(encoding):
+                sliced_files.clear()
+                contents = threemf_data({
+                    "_rels/.rels": "<Relationships/>",
+                    "3D/3dmodel.model": model.replace("{encoding}", encoding).encode(encoding),
+                    "Metadata/Slic3r_PE_model.config": volumes,
+                    **settings_files,
+                })
+                with patch.object(app.asyncio, "create_subprocess_exec", side_effect=fake_exec):
+                    response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
+                self.assertEqual(response.status, 200)
+                self.assertEqual(sliced_files, expected)
+
+    async def test_rejects_invalid_3mf(self) -> None:
+        uploads = {
+            "not a zip": b"not actually a 3mf",
+            "invalid xml": threemf_data({"3D/3dmodel.model": "<model>"}),
+            "unknown encoding": threemf_data({"3D/3dmodel.model": '<?xml version="1.0" encoding="nope"?><model/>'}),
+            "duplicate file": threemf_data({"3D/3dmodel.model": "<model/>", "3D\\3dmodel.model": "<model/>"}),
+            "unsupported compression": threemf_data({"3D/3dmodel.model": "<model/>"}, zipfile.ZIP_LZMA),
+            "too large": threemf_data({"3D/3dmodel.model": "<model>" + " " * 1000 + "</model>"}),
+        }
+        for name, contents in uploads.items():
+            with self.subTest(name), patch.object(app, "MAX_UNPACKED_3MF_BYTES", 1000):
+                response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
+                self.assertEqual(response.status, 400)
+                self.assertIn("Invalid 3MF file", (await response.json())["error"])
+
     async def test_maps_slicer_failure_to_bad_gateway(self) -> None:
         async def failing_exec(*_: str, **__: object) -> FakeProcess:
             return FakeProcess(returncode=1)
@@ -190,7 +274,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app.asyncio, "create_subprocess_exec", side_effect=failing_exec):
             response = await self.client.post(
                 "/v1/slice",
-                data=upload_data("model.3mf", b"not actually a 3mf"),
+                data=upload_data("model.stl", b"not actually an stl"),
             )
         self.assertEqual(response.status, 502)
         self.assertIn("PrusaSlicer failed", (await response.json())["error"])

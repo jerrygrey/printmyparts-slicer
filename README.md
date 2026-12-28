@@ -11,6 +11,9 @@ its default infill settings. Callers cannot override slicer settings.
 - `POST /v1/slice` accepts one `multipart/form-data` part named `file`. The
   filename must end in `.stl` or `.3mf`; the file limit is 25 MiB. A successful
   response is G-code bytes with `Content-Type: application/octet-stream`.
+- 3MF files are reduced to their geometry before slicing. Embedded settings,
+  custom G-code, object names, and painted features are discarded; modifier and
+  negative volumes keep their type. Unpacked contents are limited to 256 MiB.
 - Errors are JSON with a useful `error` message. Invalid uploads return 400,
   uploads that take over 30 seconds 408, missing `Content-Length` 411,
   unsupported formats 415, oversized uploads 413, processing

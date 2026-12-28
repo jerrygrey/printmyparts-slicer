@@ -80,6 +80,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         app.PROFILE_BUNDLE_DIR.mkdir()
         (app.PROFILE_BUNDLE_DIR / "PrusaResearch.ini").write_text("profiles\n")
         (app.PROFILE_BUNDLE_DIR / "PrusaResearch.idx").write_text("index\n")
+        self.cube_stl = (Path(__file__).parent / "fixtures" / "cube.stl").read_bytes()
         self.client = TestClient(TestServer(app.create_app()))
         await self.client.start_server()
 
@@ -127,7 +128,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("error", await response.json())
 
     async def test_rejects_additional_multipart_fields(self) -> None:
-        data = upload_data("model.stl", b"solid model\nendsolid model\n")
+        data = upload_data("model.stl", self.cube_stl)
         data.add_field("settings", "infill=100%")
         response = await self.client.post("/v1/slice", data=data)
         self.assertEqual(response.status, 400)
@@ -156,7 +157,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         ):
             response = await self.client.post(
                 "/v1/slice",
-                data=upload_data("model.stl", b"solid model\nendsolid model\n", "model/stl"),
+                data=upload_data("model.stl", self.cube_stl, "model/stl"),
             )
 
         self.assertEqual(response.status, 200)
@@ -279,7 +280,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app.asyncio, "create_subprocess_exec", side_effect=no_output_exec):
             response = await self.client.post(
                 "/v1/slice",
-                data=upload_data("model.stl", b"solid model\nendsolid model\n", "model/stl"),
+                data=upload_data("model.stl", self.cube_stl, "model/stl"),
             )
         self.assertEqual(response.status, 502)
         self.assertEqual(
@@ -296,7 +297,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app.asyncio, "create_subprocess_exec", side_effect=outside_volume_exec):
             response = await self.client.post(
                 "/v1/slice",
-                data=upload_data("model.stl", b"solid model\nendsolid model\n", "model/stl"),
+                data=upload_data("model.stl", self.cube_stl, "model/stl"),
             )
         self.assertEqual(response.status, 502)
         self.assertEqual(
@@ -317,7 +318,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         ):
             response = await self.client.post(
                 "/v1/slice",
-                data=upload_data("model.stl", b"solid model\nendsolid model\n", "model/stl"),
+                data=upload_data("model.stl", self.cube_stl, "model/stl"),
             )
 
         self.assertEqual(response.status, 504)

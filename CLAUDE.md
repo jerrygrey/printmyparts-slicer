@@ -75,3 +75,4 @@ This file contains a growing ruleset that improves over time. **At session start
 2. [PROCESS] Always add new dependency ecosystems to `.github/dependabot.yml` - because dependency versions should be checked automatically.
 3. [PROCESS] Always open a separate pull request for each unrelated change, on its own branch from `main` - because the user wants to review and merge changes independently.
 4. [CODE] Always keep test models in `tests/fixtures/`, never inline in test code - because the user wants test data separate from test logic.
+5. [CODE] Avoid dense inline Python such as multi-part comprehensions, nested expressions, and long chained calls; use plain loops and named steps instead - because the user finds them easier to read.

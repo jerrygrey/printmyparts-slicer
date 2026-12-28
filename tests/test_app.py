@@ -25,7 +25,12 @@ def upload_data(filename: str, contents: bytes, content_type: str = "application
 
 def read_fixtures(directory: str) -> dict[str, bytes]:
     root = FIXTURES_DIR / directory
-    return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    files: dict[str, bytes] = {}
+    for path in root.rglob("*"):
+        if path.is_file():
+            name = path.relative_to(root).as_posix()
+            files[name] = path.read_bytes()
+    return files
 
 
 def threemf_data(files: dict[str, bytes], compression: int = zipfile.ZIP_DEFLATED) -> bytes:
@@ -204,20 +209,24 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_3mf_reaches_slicer_with_geometry_only(self) -> None:
         files = read_fixtures("settings_3mf")
-        expected = {name: contents.strip() for name, contents in read_fixtures("geometry_3mf").items()}
+        original_model = files[THREEMF_MODEL_FILE].decode()
+        expected = read_fixtures("geometry_3mf")
         sliced_files: dict[str, bytes] = {}
 
         async def fake_exec(*command: str, **_: object) -> FakeProcess:
             with zipfile.ZipFile(command[-1]) as archive:
-                sliced_files.update({name: archive.read(name) for name in archive.namelist()})
-            Path(command[command.index("--output") + 1]).write_bytes(b"G28\n")
+                for name in archive.namelist():
+                    sliced_files[name] = archive.read(name) + b"\n"
+            output_index = command.index("--output") + 1
+            Path(command[output_index]).write_bytes(b"G28\n")
             return FakeProcess()
 
         for encoding in ("utf-8", "utf-16"):
             with self.subTest(encoding):
                 sliced_files.clear()
-                model = files[THREEMF_MODEL_FILE].decode().replace("utf-8", encoding).encode(encoding)
-                contents = threemf_data({**files, THREEMF_MODEL_FILE: model})
+                model = original_model.replace("utf-8", encoding)
+                files[THREEMF_MODEL_FILE] = model.encode(encoding)
+                contents = threemf_data(files)
                 with patch.object(app.asyncio, "create_subprocess_exec", side_effect=fake_exec):
                     response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
                 self.assertEqual(response.status, 200)
@@ -227,19 +236,22 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         files = read_fixtures("settings_3mf")
         model = files[THREEMF_MODEL_FILE]
         invalid_models = read_fixtures("invalid")
+        not_a_zip = (FIXTURES_DIR / "cube.stl").read_bytes()
+        unclosed_xml = threemf_data({THREEMF_MODEL_FILE: invalid_models["unclosed.model"]})
+        unknown_encoding = threemf_data({THREEMF_MODEL_FILE: invalid_models["unknown_encoding.model"]})
+        duplicate_file = threemf_data({THREEMF_MODEL_FILE: model, "3D\\3dmodel.model": model})
+        unsupported_compression = threemf_data(files, zipfile.ZIP_LZMA)
+        too_large = threemf_data(files)
         uploads = {
-            "not a zip": ((FIXTURES_DIR / "cube.stl").read_bytes(), "not a zip"),
-            "unclosed xml": (threemf_data({THREEMF_MODEL_FILE: invalid_models["unclosed.model"]}), "no element"),
-            "unknown encoding": (
-                threemf_data({THREEMF_MODEL_FILE: invalid_models["unknown_encoding.model"]}),
-                "unknown encoding",
-            ),
-            "duplicate file": (threemf_data({THREEMF_MODEL_FILE: model, "3D\\3dmodel.model": model}), "Duplicate"),
-            "unsupported compression": (threemf_data(files, zipfile.ZIP_LZMA), "Unsupported compression"),
-            "too large": (threemf_data(files), "256 MiB limit"),
+            "not a zip": not_a_zip,
+            "no element": unclosed_xml,
+            "unknown encoding": unknown_encoding,
+            "Duplicate file": duplicate_file,
+            "Unsupported compression": unsupported_compression,
+            "256 MiB limit": too_large,
         }
-        for name, (contents, reason) in uploads.items():
-            with self.subTest(name), patch.object(app, "MAX_UNPACKED_3MF_BYTES", 100):
+        for reason, contents in uploads.items():
+            with self.subTest(reason), patch.object(app, "MAX_UNPACKED_3MF_BYTES", 100):
                 response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
                 self.assertEqual(response.status, 400)
                 error = (await response.json())["error"]
@@ -247,13 +259,15 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(reason, error)
 
     async def test_maps_slicer_failure_to_bad_gateway(self) -> None:
+        cube_stl = (FIXTURES_DIR / "cube.stl").read_bytes()
+
         async def failing_exec(*_: str, **__: object) -> FakeProcess:
             return FakeProcess(returncode=1)
 
         with patch.object(app.asyncio, "create_subprocess_exec", side_effect=failing_exec):
             response = await self.client.post(
                 "/v1/slice",
-                data=upload_data("model.stl", (FIXTURES_DIR / "cube.stl").read_bytes()),
+                data=upload_data("model.stl", cube_stl),
             )
         self.assertEqual(response.status, 502)
         self.assertIn("PrusaSlicer failed", (await response.json())["error"])

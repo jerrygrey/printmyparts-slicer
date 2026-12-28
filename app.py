@@ -34,8 +34,7 @@ CHUNK_SIZE = 64 * 1024
 WORK_DIR = Path(os.environ.get("SLICER_TMP_DIR", "/tmp"))
 PROFILE_BUNDLE_DIR = Path("/usr/share/PrusaSlicer/profiles")
 APP_CONFIG_TEMPLATE = Path(__file__).parent / "config" / "PrusaSlicer.ini"
-THREEMF_RELATIONSHIPS_FILE = "_rels/.rels"
-THREEMF_VOLUMES_FILE = "metadata/slic3r_pe_model.config"
+THREEMF_GEOMETRY_FILE_SUFFIXES = (".model", "_rels/.rels", "metadata/slic3r_pe_model.config")
 THREEMF_VERSION_METADATA = "slic3rpe:Version3mf"
 THREEMF_VOLUME_TYPE_KEYS = {"modifier", "volume_type"}
 THREEMF_ALLOWED_ATTRIBUTES = {
@@ -57,6 +56,15 @@ THREEMF_ALLOWED_ATTRIBUTES = {
     "volume": ("firstid", "lastid"),
     "metadata": ("name", "type", "key", "value"),
 }
+INVALID_3MF_ERRORS = (
+    zipfile.BadZipFile,
+    zlib.error,
+    expat.ExpatError,
+    EOFError,
+    LookupError,
+    RuntimeError,
+    ValueError,
+)
 SLICE_SEMAPHORE_KEY = web.AppKey("slice_semaphore", asyncio.Semaphore)
 
 
@@ -82,16 +90,19 @@ def write_geometry_xml(source: IO[bytes], target: IO[bytes]) -> None:
     def start_element(tag: str, attributes: dict[str, str]) -> None:
         nonlocal in_version
         in_version = tag == "metadata" and attributes.get("name") == THREEMF_VERSION_METADATA
-        is_volume_type = attributes.get("key") in THREEMF_VOLUME_TYPE_KEYS
-        keep = tag in THREEMF_ALLOWED_ATTRIBUTES and (tag != "metadata" or in_version or is_volume_type)
+        keep = tag in THREEMF_ALLOWED_ATTRIBUTES
+        if tag == "metadata":
+            keep = in_version or attributes.get("key") in THREEMF_VOLUME_TYPE_KEYS
         kept_elements.append(keep)
-        if keep:
-            allowed = "".join(
-                f" {name}={quoteattr(attributes[name])}"
-                for name in THREEMF_ALLOWED_ATTRIBUTES[tag]
-                if name in attributes
-            )
-            target.write(f"<{tag}{allowed}>".encode())
+        if not keep:
+            return
+
+        target.write(f"<{tag}".encode())
+        for name in THREEMF_ALLOWED_ATTRIBUTES[tag]:
+            if name in attributes:
+                value = quoteattr(attributes[name])
+                target.write(f" {name}={value}".encode())
+        target.write(b">")
 
     def end_element(tag: str) -> None:
         nonlocal in_version
@@ -117,15 +128,18 @@ def write_geometry_3mf(source_path: Path, target_path: Path) -> None:
         zipfile.ZipFile(target_path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as target,
     ):
         entries: dict[str, zipfile.ZipInfo] = {}
+        unpacked_size = 0
         for entry in source.infolist():
             name = entry.filename.replace("\\", "/")
-            if name.lower().endswith((".model", THREEMF_RELATIONSHIPS_FILE, THREEMF_VOLUMES_FILE)):
-                if name in entries:
-                    raise zipfile.BadZipFile("Duplicate file in archive")
-                if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                    raise zipfile.BadZipFile("Unsupported compression method")
-                entries[name] = entry
-        if sum(entry.file_size for entry in entries.values()) > MAX_UNPACKED_3MF_BYTES:
+            if not name.lower().endswith(THREEMF_GEOMETRY_FILE_SUFFIXES):
+                continue
+            if name in entries:
+                raise zipfile.BadZipFile("Duplicate file in archive")
+            if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise zipfile.BadZipFile("Unsupported compression method")
+            entries[name] = entry
+            unpacked_size += entry.file_size
+        if unpacked_size > MAX_UNPACKED_3MF_BYTES:
             raise zipfile.BadZipFile("Unpacked contents exceed the 256 MiB limit")
 
         for name, entry in entries.items():
@@ -229,7 +243,7 @@ async def _slice_model(request: web.Request) -> web.Response:
                 geometry_path = work_dir / "geometry.3mf"
                 try:
                     await asyncio.to_thread(write_geometry_3mf, input_path, geometry_path)
-                except (zipfile.BadZipFile, zlib.error, expat.ExpatError, EOFError, LookupError, RuntimeError, ValueError) as error:
+                except INVALID_3MF_ERRORS as error:
                     return json_error(400, f"Invalid 3MF file: {error}.")
                 input_path = geometry_path
 

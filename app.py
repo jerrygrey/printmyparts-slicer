@@ -21,6 +21,7 @@ SLICER_COMMAND = "prusa-slicer"
 PRINTER_PROFILE = "Original Prusa MK4 0.4 nozzle"
 PRINT_PROFILE = "0.15mm SPEED @MK4 0.4"
 MATERIAL_PROFILE = "Prusament PLA @PG"
+BED_CENTER = "125,105"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 64 * 1024
 MAX_UNPACKED_3MF_BYTES = 256 * 1024 * 1024
@@ -93,6 +94,9 @@ def write_geometry_xml(source: IO[bytes], target: IO[bytes]) -> None:
         keep = tag in THREEMF_ALLOWED_ATTRIBUTES
         if tag == "metadata":
             keep = in_version or attributes.get("key") in THREEMF_VOLUME_TYPE_KEYS
+        if tag == "item" and attributes.get("printable") == "0":
+            # PrusaSlicer would include it when centering the printable objects.
+            keep = False
         kept_elements.append(keep)
         if not keep:
             return
@@ -257,6 +261,8 @@ async def _slice_model(request: web.Request) -> web.Response:
                 PRINT_PROFILE,
                 "--material-profile",
                 MATERIAL_PROFILE,
+                "--center",
+                BED_CENTER,
                 "--threads",
                 "2",
                 "--binary-gcode=0",

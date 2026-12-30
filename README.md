@@ -46,7 +46,8 @@ The container has a read-only root filesystem, no Linux capabilities, no
 privilege escalation, and bounded `/tmp` and working storage. Each request is
 isolated in a temporary directory. The slicer runs with at most two threads,
 one slice is accepted at a time, and each slice is terminated after three
-minutes. The service has no database, Redis, Docker socket, host mounts, or
+minutes. Reading a 3MF is limited to 60 seconds, and 3MFs with a DOCTYPE or
+abnormally large or nested XML are rejected. The service has no database, Redis, Docker socket, host mounts, or
 application credentials. Treat STL and 3MF data as untrusted: do not expose
 this unauthenticated service outside a private, trusted network.
 

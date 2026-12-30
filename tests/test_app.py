@@ -259,6 +259,33 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Invalid 3MF file", error)
                 self.assertIn(reason, error)
 
+    async def test_rejects_3mf_that_exceeds_parsing_limits(self) -> None:
+        invalid_models = read_fixtures("invalid")
+        models = {
+            "DOCTYPE": invalid_models["doctype.model"],
+            "nested too deeply": invalid_models["nested.model"],
+            "too many different names": invalid_models["many_names.model"],
+            "oversized element": invalid_models["oversized_element.model"],
+        }
+        for reason, model in models.items():
+            with (
+                self.subTest(reason),
+                patch.object(app, "MAX_3MF_XML_DEPTH", 5),
+                patch.object(app, "MAX_3MF_XML_NAMES", 5),
+                patch.object(app, "MAX_3MF_XML_TOKEN_BYTES", 100),
+            ):
+                contents = threemf_data({THREEMF_MODEL_FILE: model})
+                response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
+                self.assertEqual(response.status, 400)
+                self.assertIn(reason, (await response.json())["error"])
+
+    async def test_3mf_processing_has_a_time_limit(self) -> None:
+        contents = threemf_data(read_fixtures("settings_3mf"))
+        with patch.object(app, "THREEMF_TIMEOUT_SECONDS", -1):
+            response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
+        self.assertEqual(response.status, 400)
+        self.assertIn("time limit", (await response.json())["error"])
+
     async def test_maps_slicer_failure_to_bad_gateway(self) -> None:
         cube_stl = (FIXTURES_DIR / "cube.stl").read_bytes()
 

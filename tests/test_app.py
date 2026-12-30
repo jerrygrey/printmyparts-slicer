@@ -265,13 +265,17 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         async def failing_exec(*_: str, **__: object) -> FakeProcess:
             return FakeProcess(returncode=1)
 
-        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=failing_exec):
+        with (
+            patch.object(app.asyncio, "create_subprocess_exec", side_effect=failing_exec),
+            self.assertLogs(app.LOGGER, "WARNING") as logs,
+        ):
             response = await self.client.post(
                 "/v1/slice",
                 data=upload_data("model.stl", cube_stl),
             )
         self.assertEqual(response.status, 502)
         self.assertIn("PrusaSlicer failed", (await response.json())["error"])
+        self.assertIn("failed with 502", logs.output[0])
 
     async def test_returns_gateway_error_when_output_is_missing(self) -> None:
         async def no_output_exec(*_: str, **__: object) -> FakeProcess:

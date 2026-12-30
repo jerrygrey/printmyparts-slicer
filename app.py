@@ -170,7 +170,10 @@ async def slice_model(request: web.Request) -> web.Response:
     await semaphore.acquire()
 
     try:
-        return await _slice_model(request)
+        response = await _slice_model(request)
+        if response.status >= 400:
+            LOGGER.warning("Slice request failed with %s: %s", response.status, response.text)
+        return response
     finally:
         semaphore.release()
 

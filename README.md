@@ -16,8 +16,8 @@ its default infill settings. Callers cannot override slicer settings.
   negative volumes keep their type. Unpacked contents are limited to 256 MiB.
 - Errors are JSON with a useful `error` message. Invalid uploads return 400,
   uploads that take over 30 seconds 408, missing `Content-Length` 411,
-  unsupported formats 415, oversized uploads 413, processing
-  failures 500/502, a busy or unavailable service 503, and slice timeouts 504.
+  unsupported formats 415, oversized uploads 413, models that PrusaSlicer
+  cannot load or fit on the bed 422, processing failures 500/502, a busy or unavailable service 503, and slice timeouts 504.
 
 Example:
 

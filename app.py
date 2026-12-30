@@ -65,6 +65,11 @@ INVALID_3MF_ERRORS = (
     RuntimeError,
     ValueError,
 )
+MODEL_ERROR_MESSAGES = (
+    "Loading of a model file failed.",
+    "The supplied file couldn't be read because it's empty",
+    "All objects are outside of the print volume.",
+)
 SLICE_SEMAPHORE_KEY = web.AppKey("slice_semaphore", asyncio.Semaphore)
 
 
@@ -78,6 +83,8 @@ def json_error(status: int, message: str, *, close: bool = False) -> web.Respons
 def slicer_error(stderr_path: Path, fallback: str) -> web.Response:
     detail = stderr_path.read_bytes()[-2048:].decode("utf-8", errors="replace").strip()
     detail = detail.replace(str(stderr_path.parent), "<workdir>")
+    if detail.endswith(MODEL_ERROR_MESSAGES):
+        return json_error(422, f"PrusaSlicer rejected the model: {detail[-1200:]}")
     if detail:
         return json_error(502, f"PrusaSlicer failed: {detail[-1200:]}")
     return json_error(502, fallback)

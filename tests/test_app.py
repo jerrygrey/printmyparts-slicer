@@ -2,6 +2,7 @@ import asyncio
 import io
 import os
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -69,6 +70,21 @@ class TimeoutProcess(FakeProcess):
 
     def kill(self) -> None:
         self.killed = True
+
+
+class RunningProcess(FakeProcess):
+    def __init__(self) -> None:
+        self.returncode = None
+        self.started = asyncio.Event()
+        self.exited = asyncio.Event()
+
+    async def wait(self) -> int:
+        await self.exited.wait()
+        return self.returncode
+
+    def kill(self) -> None:
+        self.returncode = -9
+        self.exited.set()
 
 
 class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
@@ -323,6 +339,50 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status, 504)
         self.assertTrue(process.killed)
+
+    async def test_client_disconnect_kills_slicer_and_frees_the_slot(self) -> None:
+        process = RunningProcess()
+
+        async def running_exec(*_: str, **__: object) -> RunningProcess:
+            process.started.set()
+            return process
+
+        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=running_exec):
+            data = upload_data("model.stl", self.cube_stl, "model/stl")
+            request = asyncio.create_task(self.client.post("/v1/slice", data=data))
+            await asyncio.wait_for(process.started.wait(), timeout=5)
+            request.cancel()
+            await asyncio.wait_for(process.exited.wait(), timeout=5)
+
+        self.assertEqual(process.returncode, -9)
+        response = await self.client.post("/v1/slice", data=upload_data("model.obj", b"model"))
+        self.assertEqual(response.status, 415)
+
+    async def test_cancelled_thread_work_finishes_before_returning(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+
+        def work() -> None:
+            started.set()
+            release.wait(5)
+
+        task = asyncio.create_task(app.run_in_thread(work))
+        await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        self.assertFalse(task.done())
+        release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+
+    def test_service_cancels_abandoned_requests(self) -> None:
+        with (
+            patch.object(app.shutil, "which", return_value=app.SLICER_COMMAND),
+            patch.object(app.logging, "basicConfig"),
+            patch.object(app.web, "run_app") as run_app,
+        ):
+            app.main()
+        self.assertTrue(run_app.call_args.kwargs["handler_cancellation"])
 
 
 if __name__ == "__main__":

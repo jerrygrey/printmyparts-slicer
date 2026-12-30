@@ -7,8 +7,9 @@ import signal
 import tempfile
 import zipfile
 import zlib
+from collections.abc import Callable
 from pathlib import Path
-from typing import IO
+from typing import IO, TypeVar
 from xml.parsers import expat
 from xml.sax.saxutils import escape, quoteattr
 
@@ -16,6 +17,7 @@ from aiohttp import BodyPartReader, web
 from aiohttp.http_exceptions import BadHttpMessage
 
 
+T = TypeVar("T")
 LOGGER = logging.getLogger("slicer")
 SLICER_COMMAND = "prusa-slicer"
 PRINTER_PROFILE = "Original Prusa MK4 0.4 nozzle"
@@ -151,6 +153,16 @@ def write_geometry_3mf(source_path: Path, target_path: Path) -> None:
                 write_geometry_xml(source_file, buffered_target)
 
 
+async def run_in_thread(function: Callable[..., T], *arguments: object) -> T:
+    task = asyncio.create_task(asyncio.to_thread(function, *arguments))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # Threads cannot be cancelled, so wait before the slicer slot is released.
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
 async def healthz(_: web.Request) -> web.Response:
     return web.json_response({"status": "ok"})
 
@@ -242,7 +254,7 @@ async def _slice_model(request: web.Request) -> web.Response:
             if extension == ".3mf":
                 geometry_path = work_dir / "geometry.3mf"
                 try:
-                    await asyncio.to_thread(write_geometry_3mf, input_path, geometry_path)
+                    await run_in_thread(write_geometry_3mf, input_path, geometry_path)
                 except INVALID_3MF_ERRORS as error:
                     return json_error(400, f"Invalid 3MF file: {error}.")
                 input_path = geometry_path
@@ -304,6 +316,10 @@ async def _slice_model(request: web.Request) -> web.Response:
                                 pass
                             await process.wait()
                         return json_error(504, "Slicing exceeded the 180 second time limit.")
+                    finally:
+                        if process.returncode is None:
+                            process.kill()
+                            await process.wait()
             except FileNotFoundError:
                 LOGGER.exception("PrusaSlicer executable was not found")
                 return json_error(503, "PrusaSlicer is unavailable.")
@@ -348,7 +364,7 @@ def main() -> None:
     if not APP_CONFIG_TEMPLATE.is_file():
         raise SystemExit("Required PrusaSlicer app config template is missing.")
     WORK_DIR.mkdir(parents=True, exist_ok=True)
-    web.run_app(create_app(), host="0.0.0.0", port=8080, access_log=None)
+    web.run_app(create_app(), host="0.0.0.0", port=8080, access_log=None, handler_cancellation=True)
 
 
 if __name__ == "__main__":

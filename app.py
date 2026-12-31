@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import logging
+import math
 import os
 import shutil
 import signal
@@ -9,9 +10,10 @@ import tempfile
 import time
 import zipfile
 import zlib
+from array import array
 from collections.abc import Callable
 from pathlib import Path
-from typing import IO, TypeVar
+from typing import IO, NamedTuple, TypeVar
 from xml.parsers import expat
 from xml.sax.saxutils import escape, quoteattr
 
@@ -69,6 +71,16 @@ THREEMF_ALLOWED_ATTRIBUTES = {
 MAX_3MF_COMPONENT_DEPTH = 10
 MAX_3MF_OBJECT_ENTRIES: int = 10_000
 MAX_3MF_PLACED_OBJECTS: int = 50
+MAX_PART_HEIGHT_DIFFERENCE_MM: float = 0.01
+MILLIMETERS_PER_UNIT: dict[str, float] = {
+    "micron": 0.001,
+    "millimeter": 1,
+    "centimeter": 10,
+    "inch": 25.4,
+    "foot": 304.8,
+    "meter": 1000,
+}
+IDENTITY_TRANSFORM: tuple[float, ...] = (1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
 OBJECTS_INFO_MARKER = b"\n; objects_info = "
 INVALID_3MF_ERRORS = (
     zipfile.BadZipFile,
@@ -87,6 +99,11 @@ MODEL_ERROR_MESSAGES = (
     "The print is empty. The model is not printable with current print settings.",
     "There is an object with no extrusions in the first layer.",
     "The 3MF file does not contain a valid mesh.",
+)
+PATH_CONFLICT_MESSAGE: bytes = b"gcode path conflicts found"
+RAISED_PARTS_MESSAGE: str = (
+    "The 3MF has an assembly with parts at different heights, which would all be dropped to the bed. "
+    "Combine its parts into one mesh and try again."
 )
 SLICE_SEMAPHORE_KEY = web.AppKey("slice_semaphore", asyncio.Semaphore)
 
@@ -118,17 +135,54 @@ def slicer_error(message: str, returncode: int | None, stderr_path: Path) -> web
     return slicer_failure(502, message, returncode, stderr_path)
 
 
+class RaisedPartsError(Exception):
+    """An assembly has parts at different heights, which PrusaSlicer would all drop to the bed."""
+
+
+def parse_transform(text: str) -> tuple[float, ...]:
+    values = tuple(float(value) for value in text.split())
+    if len(values) != len(IDENTITY_TRANSFORM):
+        # PrusaSlicer ignores incomplete transforms too.
+        return IDENTITY_TRANSFORM
+    return values
+
+
+class HeightFormula(NamedTuple):
+    """Gives the height of a point above the bed: x * x_factor + y * y_factor + z * z_factor + offset."""
+
+    x_factor: float
+    y_factor: float
+    z_factor: float
+    offset: float
+
+    def before(self, transform: tuple[float, ...]) -> "HeightFormula":
+        """Returns the formula for points that the transform still has to be applied to."""
+        factors: list[float] = []
+        for row in range(0, len(transform), 3):
+            x, y, z = transform[row : row + 3]
+            factors.append(x * self.x_factor + y * self.y_factor + z * self.z_factor)
+        return HeightFormula(factors[0], factors[1], factors[2], factors[3] + self.offset)
+
+
 class PlacedObjects:
-    """Counts the objects a 3MF places on the bed, as PrusaSlicer does: one per mesh, not per assembly."""
+    """Tracks the objects a 3MF places on the bed, as PrusaSlicer does: one per mesh, not per assembly."""
 
     def __init__(self) -> None:
         self.model_path = ""
         self.object_key = ("", "")
         self.entry_count = 0
-        self.components: dict[tuple[str, str], list[tuple[str, str]]] = {}
-        self.items: list[tuple[str, str]] = []
+        self.millimeters_per_unit = 1.0
+        self.vertices: dict[tuple[str, str], array[float]] = {}
+        self.components: dict[tuple[str, str], list[tuple[tuple[str, str], tuple[float, ...]]]] = {}
+        self.items: list[tuple[tuple[str, str], tuple[float, ...]]] = []
 
     def add_element(self, tag: str, attributes: dict[str, str]) -> None:
+        if tag == "vertex":
+            self._add_vertex(attributes)
+            return
+        if tag == "model":
+            self.millimeters_per_unit = MILLIMETERS_PER_UNIT.get(attributes.get("unit", ""), 1)
+            return
         if tag not in ("object", "component", "item"):
             return
         self.entry_count += 1
@@ -140,15 +194,24 @@ class PlacedObjects:
 
         path = attributes.get("p:path") or self.model_path
         referenced_key = (path, attributes.get("objectid", ""))
+        transform = parse_transform(attributes.get("transform", ""))
         if tag == "component":
-            self.components.setdefault(self.object_key, []).append(referenced_key)
+            self.components.setdefault(self.object_key, []).append((referenced_key, transform))
         else:
-            self.items.append(referenced_key)
+            self.items.append((referenced_key, transform))
+
+    def _add_vertex(self, attributes: dict[str, str]) -> None:
+        x = float(attributes.get("x", 0))
+        y = float(attributes.get("y", 0))
+        z = float(attributes.get("z", 0))
+        if self.object_key not in self.vertices:
+            self.vertices[self.object_key] = array("f")
+        self.vertices[self.object_key].extend((x, y, z))
 
     def count(self) -> int:
         counts: dict[tuple[str, str], int] = {}
         total = 0
-        for key in self.items:
+        for key, _ in self.items:
             total += self._count_object(key, counts, 1)
         if total > MAX_3MF_PLACED_OBJECTS:
             raise ValueError("It places too many objects on the bed")
@@ -161,10 +224,39 @@ class PlacedObjects:
             return 1
         if key not in counts:
             total = 0
-            for component_key in self.components[key]:
+            for component_key, _ in self.components[key]:
                 total += self._count_object(component_key, counts, depth + 1)
             counts[key] = total
         return counts[key]
+
+    def reject_raised_parts(self, deadline: float) -> None:
+        """Expects count() to have limited the number of parts first."""
+        tolerance = MAX_PART_HEIGHT_DIFFERENCE_MM / self.millimeters_per_unit
+        for key, transform in self.items:
+            if key not in self.components:
+                continue
+            height = HeightFormula(0, 0, 1, 0).before(transform)
+            lowest_points: list[float] = []
+            self._collect_lowest_points(key, height, lowest_points, deadline)
+            if lowest_points and max(lowest_points) - min(lowest_points) > tolerance:
+                raise RaisedPartsError
+
+    def _collect_lowest_points(
+        self, key: tuple[str, str], height: HeightFormula, lowest_points: list[float], deadline: float
+    ) -> None:
+        for component_key, transform in self.components.get(key, []):
+            self._collect_lowest_points(component_key, height.before(transform), lowest_points, deadline)
+        if key in self.components or key not in self.vertices:
+            return
+
+        if time.monotonic() > deadline:
+            raise ValueError("Reading it exceeded the time limit")
+        vertices = self.vertices[key]
+        lowest_point = math.inf
+        for index in range(0, len(vertices), 3):
+            x, y, z = vertices[index : index + 3]
+            lowest_point = min(lowest_point, x * height.x_factor + y * height.y_factor + z * height.z_factor)
+        lowest_points.append(lowest_point + height.offset)
 
 
 def count_sliced_objects(gcode: bytes) -> int:
@@ -273,7 +365,9 @@ def write_geometry_3mf(source_path: Path, target_path: Path) -> int:
             ):
                 placed_objects.model_path = f"/{name}"
                 write_geometry_xml(source_file, buffered_target, placed_objects, deadline)
-    return placed_objects.count()
+    placed_object_count = placed_objects.count()
+    placed_objects.reject_raised_parts(deadline)
+    return placed_object_count
 
 
 async def run_in_thread(function: Callable[..., T], *arguments: object) -> T:
@@ -348,6 +442,7 @@ async def _slice_model(request: web.Request) -> web.Response:
                 )
             input_path = work_dir / f"model{extension}"
             output_path = work_dir / "result.gcode"
+            stdout_path = work_dir / "slicer.stdout"
             stderr_path = work_dir / "slicer.stderr"
 
             upload_size = 0
@@ -382,6 +477,8 @@ async def _slice_model(request: web.Request) -> web.Response:
                     placed_object_count = await run_in_thread(write_geometry_3mf, input_path, geometry_path)
                 except INVALID_3MF_ERRORS as error:
                     return json_error(400, f"Invalid 3MF file: {error}.")
+                except RaisedPartsError:
+                    return json_error(422, RAISED_PARTS_MESSAGE)
                 input_path = geometry_path
 
             command = [
@@ -415,12 +512,12 @@ async def _slice_model(request: web.Request) -> web.Response:
             }
 
             try:
-                with stderr_path.open("wb") as stderr_file:
+                with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
                     process = await asyncio.create_subprocess_exec(
                         *command,
                         cwd=work_dir,
                         env=environment,
-                        stdout=asyncio.subprocess.DEVNULL,
+                        stdout=stdout_file,
                         stderr=stderr_file,
                         start_new_session=True,
                     )
@@ -455,6 +552,13 @@ async def _slice_model(request: web.Request) -> web.Response:
             except FileNotFoundError:
                 LOGGER.exception("PrusaSlicer executable was not found")
                 return json_error(503, "PrusaSlicer is unavailable.")
+
+            # PrusaSlicer 2.9.2 crashes after it reports objects that print into each other.
+            if process.returncode == -signal.SIGSEGV and PATH_CONFLICT_MESSAGE in stdout_path.read_bytes():
+                LOGGER.info("PrusaSlicer crashed on overlapping objects")
+                return json_error(
+                    422, "Objects overlap on the print bed. Move them apart or combine them into one mesh."
+                )
 
             if process.returncode != 0:
                 return slicer_error("PrusaSlicer failed to slice the uploaded model.", process.returncode, stderr_path)

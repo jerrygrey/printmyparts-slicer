@@ -156,7 +156,7 @@ Errors from this endpoint are JSON with a single `error` field:
 | `411` | `Content-Length` is missing |
 | `413` | File is larger than 25 MiB |
 | `415` | Request is not `multipart/form-data`, or the file type is unsupported |
-| `422` | PrusaSlicer cannot load the model, or nothing in it fits on the bed, or objects overlap |
+| `422` | PrusaSlicer cannot load the model, nothing in it fits on the bed, a part is too thin or small to print or has no printable first layer, or objects overlap |
 | `500` | The service could not process the files |
 | `502` | PrusaSlicer failed, or produced missing, empty, or oversized G-code |
 | `503` | Another slice is running, or PrusaSlicer is unavailable |

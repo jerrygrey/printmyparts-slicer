@@ -154,7 +154,7 @@ Errors from this endpoint are JSON with a single `error` field:
 | Status | Cause |
 | --- | --- |
 | `400` | Malformed multipart body, missing or empty file, extra part, or invalid 3MF |
-| `408` | Upload took longer than 30 seconds |
+| `408` | Upload took longer than 60 seconds |
 | `411` | `Content-Length` is missing |
 | `413` | File is larger than 60 MiB |
 | `415` | Request is not `multipart/form-data`, or the file type is unsupported |

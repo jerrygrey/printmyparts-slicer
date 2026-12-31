@@ -14,6 +14,14 @@ import app
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 OBJECTS_MARKER = "; objects_info = "
+# Written out instead of read from app.py, so that changing a preset there fails the test.
+EXPECTED_SETTINGS = (
+    "; printer_settings_id = Original Prusa MK4 0.4 nozzle",
+    "; print_settings_id = 0.15mm SPEED @MK4 0.4",
+    '; filament_settings_id = "Prusament PLA @PG"',
+    "; layer_height = 0.15",
+    "; fill_density = 15%",
+)
 
 
 def zip_fixture(directory: str) -> bytes:
@@ -69,6 +77,16 @@ class PlacementTests(unittest.IsolatedAsyncioTestCase):
     async def test_3mf_is_centered_on_the_bed_and_keeps_its_layout(self) -> None:
         gcode = await self.slice_file("model.3mf", zip_fixture("origin_centered_3mf"))
         self.assertEqual(object_centers(gcode), [[105, 105], [145, 105]])
+
+    async def test_gcode_uses_the_expected_presets(self) -> None:
+        contents = (FIXTURES_DIR / "cube.stl").read_bytes()
+        gcode = await self.slice_file("model.stl", contents)
+        gcode_lines = gcode.splitlines()
+        missing_settings = []
+        for setting in EXPECTED_SETTINGS:
+            if setting not in gcode_lines:
+                missing_settings.append(setting)
+        self.assertEqual(missing_settings, [])
 
 
 if __name__ == "__main__":

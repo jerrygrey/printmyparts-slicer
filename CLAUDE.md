@@ -10,18 +10,47 @@ Read this entire file before starting any task.
 - **Infrastructure:** AWS
 
 ## Scope & Planning
-- **Plan first:** Outline a brief plan before modifying files on multi-step tasks.
-- **Small diffs:** Change one file, function, or logical slice at a time.
-- **Surgical Changes:** Don't "improve" adjacent code, don't refactor what isn't broken, and every changed line has to trace back to the request.
-- **Strict scope:** Touch only files directly required. No unrequested refactors or formatting sweeps.
-- **Flag, don't fix:** Note unrelated bugs or improvements in your response or a `TODO`—never alter unrelated code.
-- **Pull Requests:** When making any changes, a pull request must be created to be approved.
+
+### Plan first
+Outline a brief, step-by-step plan before editing files on multi-step tasks.
+
+### Surgical diffs
+Change one logical slice at a time; every modified line must trace directly to the user request.
+
+### Strict scope
+Touch only required files—never refactor working adjacent code or run unrequested formatting sweeps.
+
+### Flag, don't fix
+Note unrelated bugs or improvements in your response or a `TODO`; do not alter unrelated code.
+
+### Git & PR workflow
+Create a feature branch and open a Pull Request for review when completing changes—never push directly to `main`.
+
+### Dependency hygiene
+Register any new package ecosystem (e.g., `pip`, `docker`, `terraform`, `github-actions`) in `.github/dependabot.yml` for automated security updates.
 
 ## Code Quality
-- **Match existing patterns:** Follow current conventions, naming, and structure.
-- **Keep it simple:** Write the simplest working solution. No premature abstractions or speculative wrappers.
-- **Reuse first:** Check for existing helpers and components before creating new ones.
-- **No clutter:** Leave zero dead code, unused imports, commented-out blocks, or obvious comments.
+
+### Keep it simple
+Write the simplest working solution; avoid premature abstractions, speculative wrappers, and over-engineering.
+
+### Reuse & match patterns
+Check existing helpers first and follow the project's established naming, layout, and conventions.
+
+### Zero clutter
+Leave no dead code, unused imports, commented-out blocks, or redundant comments.
+
+### Explicit over dense
+Prefer plain loops and named intermediate variables over nested comprehensions, ternary chains, or long fluent calls.
+
+### Strict typing
+Annotate all function parameters, return types, and module-level variables (`mypy --strict`).
+
+### Safe error handling
+Catch specific exceptions only; log sanitized, structured errors internally and return generic decoy responses without stack traces.
+
+### Small units
+Keep functions focused on one task and modules single-responsibility.
 
 ## Never-Touch Boundaries
 Never commit secrets, passwords, and API keys.
@@ -33,17 +62,35 @@ Do not modify without explicit approval:
 - Lockfiles (unless explicitly updating dependencies)
 
 ## Verification
-- **Verify changes:** Run linters, type-checks, and tests after editing.
-- **Two-strike limit:** If a fix or test fails twice, stop patching, explain the root cause, and ask for input.
-- **Summarize concisely:** Briefly explain changes, trade-offs, and edge cases.
+After making any code changes, you run:
+1. `ruff check .`
+2. `ruff format --check .`
+3. `mypy .`
+4. `pylint src tests migrations`
+5. `pytest`
+
+Fix all errors and warnings before finishing.
+
+### Two-strike limit
+If a fix or test fails twice, stop patching, explain the root cause, and ask for input.
+
+### Summarize concisely
+Briefly explain changes, trade-offs, and edge cases.
+
+## Never-Touch Boundaries
+Never commit secrets, passwords, and API keys.
+
+Do not modify without explicit approval:
+- `.env*` files and secrets
+- CI/CD, deployment, and infra configs
+- Database migrations and core schemas
+- Lockfiles (unless explicitly updating dependencies)
 
 ## Self-Correcting Rules Engine
-
 This file contains a growing ruleset that improves over time. **At session start, read the entire "Learned Rules" section before doing anything.**
 
-*** How it works
-
-1. When the user corrects you or you make a mistake, *immediately append a new rule** to the "Learned Rules" section at the bottom of this file.
+### How it works
+1. When the user corrects you or you make a mistake, **immediately append a new rule** to the "Learned Rules" section at the bottom of this file.
 2. Rules are numbered sequentially and written as clear, imperative instructions.
 3. Format: N. CATEGORY Never/Always do X - because Y.
 4. Categories: "[CODE]", "[ARCH]", "[TOOL]", "[PROCESS]", "[DATA]", "[UX]", "[OTHER]"
@@ -54,7 +101,7 @@ This file contains a growing ruleset that improves over time. **At session start
 ### When to add a rule
 
 - User explicitly corrects your output ("no. do it this way")
-- User rejects a file, approach, or patten
+- User rejects a file, approach, or pattern
 - You hit a bug caused by a wrong assumption about this codebase
 - User states a preference ("always use X", "never do Y")
 

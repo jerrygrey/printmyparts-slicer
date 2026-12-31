@@ -17,7 +17,7 @@ from typing import IO, NamedTuple, TypeVar
 from xml.parsers import expat
 from xml.sax.saxutils import escape, quoteattr
 
-from aiohttp import BodyPartReader, web
+from aiohttp import BodyPartReader, MultipartReader, web
 from aiohttp.http_exceptions import BadHttpMessage
 
 
@@ -380,6 +380,31 @@ async def run_in_thread(function: Callable[..., T], *arguments: object) -> T:
         raise
 
 
+class SliceRequestError(Exception):
+    """Ends a slice request early with the given error response."""
+
+    def __init__(self, response: web.Response) -> None:
+        super().__init__(response.status)
+        self.response = response
+
+
+class Upload(NamedTuple):
+    multipart: MultipartReader
+    part: BodyPartReader
+    extension: str
+    deadline: float
+
+
+class Workspace(NamedTuple):
+    work_dir: Path
+    home_dir: Path
+    temp_files_dir: Path
+    config_dir: Path
+    output_path: Path
+    stdout_path: Path
+    stderr_path: Path
+
+
 async def healthz(_: web.Request) -> web.Response:
     return web.json_response({"status": "ok"})
 
@@ -400,199 +425,239 @@ async def slice_model(request: web.Request) -> web.Response:
 
     try:
         return await _slice_model(request)
+    except SliceRequestError as error:
+        return error.response
     finally:
         semaphore.release()
 
 
-async def _slice_model(request: web.Request) -> web.Response:
-    # pylint: disable=too-many-locals,too-many-return-statements,too-many-branches,too-many-statements
-    upload_deadline = asyncio.get_running_loop().time() + UPLOAD_TIMEOUT_SECONDS
+async def open_upload(request: web.Request) -> Upload:
+    deadline = asyncio.get_running_loop().time() + UPLOAD_TIMEOUT_SECONDS
     try:
-        async with asyncio.timeout_at(upload_deadline):
+        async with asyncio.timeout_at(deadline):
             multipart = await request.multipart()
             part = await multipart.next()
-    except TimeoutError:
-        return json_error(408, UPLOAD_TIMEOUT_MESSAGE, close=True)
-    except (AssertionError, ValueError, BadHttpMessage, web.HTTPBadRequest):
-        return json_error(400, "Malformed multipart request.", close=True)
+    except TimeoutError as error:
+        raise SliceRequestError(json_error(408, UPLOAD_TIMEOUT_MESSAGE, close=True)) from error
+    except (AssertionError, ValueError, BadHttpMessage, web.HTTPBadRequest) as error:
+        raise SliceRequestError(json_error(400, "Malformed multipart request.", close=True)) from error
 
     if not isinstance(part, BodyPartReader) or part.name != "file" or not part.filename:
-        return json_error(400, "Provide one uploaded file in the 'file' field.")
+        raise SliceRequestError(json_error(400, "Provide one uploaded file in the 'file' field."))
 
     extension = Path(part.filename).suffix.lower()
     if extension not in {".stl", ".3mf"}:
-        return json_error(415, "Only .stl and .3mf files are supported.")
+        raise SliceRequestError(json_error(415, "Only .stl and .3mf files are supported."))
+    return Upload(multipart, part, extension, deadline)
 
+
+async def save_upload(upload: Upload, target_path: Path) -> None:
+    upload_size = 0
+    try:
+        async with asyncio.timeout_at(upload.deadline):
+            with target_path.open("wb") as target:
+                while True:
+                    chunk = await upload.part.read_chunk(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    upload_size += len(chunk)
+                    if upload_size > MAX_UPLOAD_BYTES:
+                        raise SliceRequestError(json_error(413, "Upload exceeds the 25 MiB file limit.", close=True))
+                    target.write(chunk)
+
+            if upload_size == 0:
+                raise SliceRequestError(json_error(400, "The uploaded file is empty."))
+
+            extra_part = await upload.multipart.next()
+    except TimeoutError as error:
+        raise SliceRequestError(json_error(408, UPLOAD_TIMEOUT_MESSAGE, close=True)) from error
+    except (AssertionError, ValueError, BadHttpMessage, web.HTTPBadRequest) as error:
+        raise SliceRequestError(json_error(400, "Malformed multipart request.", close=True)) from error
+
+    if extra_part is not None:
+        raise SliceRequestError(json_error(400, "Provide exactly one uploaded file in the 'file' field.", close=True))
+
+
+def create_workspace(work_dir: Path) -> Workspace:
+    workspace = Workspace(
+        work_dir=work_dir,
+        home_dir=work_dir / "home",
+        temp_files_dir=work_dir / "tmp",
+        config_dir=work_dir / "config",
+        output_path=work_dir / "result.gcode",
+        stdout_path=work_dir / "slicer.stdout",
+        stderr_path=work_dir / "slicer.stderr",
+    )
+    (workspace.home_dir / ".cache").mkdir(parents=True, mode=0o700)
+    (workspace.home_dir / ".config").mkdir(mode=0o700)
+    workspace.temp_files_dir.mkdir(mode=0o700)
+    vendor_dir = workspace.config_dir / "vendor"
+    vendor_dir.mkdir(parents=True, mode=0o700)
+    shutil.copyfile(APP_CONFIG_TEMPLATE, workspace.config_dir / "PrusaSlicer.ini")
+    for suffix in ("ini", "idx"):
+        shutil.copyfile(
+            PROFILE_BUNDLE_DIR / f"PrusaResearch.{suffix}",
+            vendor_dir / f"PrusaResearch.{suffix}",
+        )
+    return workspace
+
+
+async def reduce_3mf(source_path: Path, target_path: Path) -> int:
+    try:
+        return await run_in_thread(write_geometry_3mf, source_path, target_path)
+    except INVALID_3MF_ERRORS as error:
+        raise SliceRequestError(json_error(400, f"Invalid 3MF file: {error}.")) from error
+    except RaisedPartsError as error:
+        raise SliceRequestError(json_error(422, RAISED_PARTS_MESSAGE)) from error
+
+
+def slicer_command(workspace: Workspace, input_path: Path) -> list[str]:
+    return [
+        SLICER_COMMAND,
+        "--datadir",
+        str(workspace.config_dir),
+        "--printer-profile",
+        PRINTER_PROFILE,
+        "--print-profile",
+        PRINT_PROFILE,
+        "--material-profile",
+        MATERIAL_PROFILE,
+        "--center",
+        BED_CENTER,
+        "--threads",
+        "2",
+        "--binary-gcode=0",
+        "--export-gcode",
+        "--output",
+        str(workspace.output_path),
+        str(input_path),
+    ]
+
+
+def slicer_environment(workspace: Workspace) -> dict[str, str]:
+    return {
+        "HOME": str(workspace.home_dir),
+        "TMPDIR": str(workspace.temp_files_dir),
+        "XDG_CACHE_HOME": str(workspace.home_dir / ".cache"),
+        "XDG_CONFIG_HOME": str(workspace.home_dir / ".config"),
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+
+
+async def terminate_slicer(process: asyncio.subprocess.Process) -> None:
+    try:
+        process.send_signal(signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        await asyncio.wait_for(
+            process.wait(),
+            timeout=TERMINATION_GRACE_SECONDS,
+        )
+    except TimeoutError:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        await process.wait()
+
+
+async def run_slicer(workspace: Workspace, input_path: Path) -> int | None:
+    try:
+        with workspace.stdout_path.open("wb") as stdout_file, workspace.stderr_path.open("wb") as stderr_file:
+            process = await asyncio.create_subprocess_exec(
+                *slicer_command(workspace, input_path),
+                cwd=workspace.work_dir,
+                env=slicer_environment(workspace),
+                stdout=stdout_file,
+                stderr=stderr_file,
+                start_new_session=True,
+            )
+            try:
+                await asyncio.wait_for(process.wait(), timeout=SLICE_TIMEOUT_SECONDS)
+            except TimeoutError as error:
+                await terminate_slicer(process)
+                response = slicer_failure(
+                    504,
+                    "Slicing exceeded the 180 second time limit.",
+                    process.returncode,
+                    workspace.stderr_path,
+                )
+                raise SliceRequestError(response) from error
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+    except FileNotFoundError as error:
+        LOGGER.exception("PrusaSlicer executable was not found")
+        raise SliceRequestError(json_error(503, "PrusaSlicer is unavailable.")) from error
+    return process.returncode
+
+
+def check_slicer_exit(workspace: Workspace, returncode: int | None) -> None:
+    # PrusaSlicer 2.9.2 crashes after it reports objects that print into each other.
+    if returncode == -signal.SIGSEGV and PATH_CONFLICT_MESSAGE in workspace.stdout_path.read_bytes():
+        LOGGER.info("PrusaSlicer crashed on overlapping objects")
+        raise SliceRequestError(
+            json_error(422, "Objects overlap on the print bed. Move them apart or combine them into one mesh.")
+        )
+
+    if returncode != 0:
+        raise SliceRequestError(
+            slicer_error("PrusaSlicer failed to slice the uploaded model.", returncode, workspace.stderr_path)
+        )
+
+
+def read_gcode(workspace: Workspace, returncode: int | None) -> bytes:
+    if not workspace.output_path.is_file():
+        raise SliceRequestError(
+            slicer_error("PrusaSlicer completed without producing G-code.", returncode, workspace.stderr_path)
+        )
+
+    output_size = workspace.output_path.stat().st_size
+    if output_size == 0:
+        raise SliceRequestError(
+            slicer_failure(502, "PrusaSlicer produced an empty G-code file.", returncode, workspace.stderr_path)
+        )
+    if output_size > MAX_OUTPUT_BYTES:
+        raise SliceRequestError(
+            slicer_failure(502, "Generated G-code exceeds the 100 MiB output limit.", returncode, workspace.stderr_path)
+        )
+    return workspace.output_path.read_bytes()
+
+
+def check_object_count(gcode: bytes, placed_object_count: int) -> None:
+    try:
+        sliced_object_count = count_sliced_objects(gcode)
+    except (KeyError, TypeError, ValueError) as error:
+        LOGGER.exception("PrusaSlicer produced unexpected G-code")
+        raise SliceRequestError(json_error(502, "PrusaSlicer produced unexpected G-code.")) from error
+    if sliced_object_count < placed_object_count:
+        raise SliceRequestError(
+            json_error(422, f"Only {sliced_object_count} of {placed_object_count} objects fit on the print bed.")
+        )
+
+
+async def _slice_model(request: web.Request) -> web.Response:
+    upload = await open_upload(request)
     try:
         with tempfile.TemporaryDirectory(prefix="slice-", dir=WORK_DIR) as temp_dir:
-            work_dir = Path(temp_dir)
-            home_dir = work_dir / "home"
-            temp_files_dir = work_dir / "tmp"
-            config_dir = work_dir / "config"
-            (home_dir / ".cache").mkdir(parents=True, mode=0o700)
-            (home_dir / ".config").mkdir(mode=0o700)
-            temp_files_dir.mkdir(mode=0o700)
-            vendor_dir = config_dir / "vendor"
-            vendor_dir.mkdir(parents=True, mode=0o700)
-            shutil.copyfile(APP_CONFIG_TEMPLATE, config_dir / "PrusaSlicer.ini")
-            for suffix in ("ini", "idx"):
-                shutil.copyfile(
-                    PROFILE_BUNDLE_DIR / f"PrusaResearch.{suffix}",
-                    vendor_dir / f"PrusaResearch.{suffix}",
-                )
-            input_path = work_dir / f"model{extension}"
-            output_path = work_dir / "result.gcode"
-            stdout_path = work_dir / "slicer.stdout"
-            stderr_path = work_dir / "slicer.stderr"
-
-            upload_size = 0
-            try:
-                async with asyncio.timeout_at(upload_deadline):
-                    with input_path.open("wb") as upload:
-                        while True:
-                            chunk = await part.read_chunk(CHUNK_SIZE)
-                            if not chunk:
-                                break
-                            upload_size += len(chunk)
-                            if upload_size > MAX_UPLOAD_BYTES:
-                                return json_error(413, "Upload exceeds the 25 MiB file limit.", close=True)
-                            upload.write(chunk)
-
-                    if upload_size == 0:
-                        return json_error(400, "The uploaded file is empty.")
-
-                    extra_part = await multipart.next()
-            except TimeoutError:
-                return json_error(408, UPLOAD_TIMEOUT_MESSAGE, close=True)
-            except (AssertionError, ValueError, BadHttpMessage, web.HTTPBadRequest):
-                return json_error(400, "Malformed multipart request.", close=True)
-
-            if extra_part is not None:
-                return json_error(400, "Provide exactly one uploaded file in the 'file' field.", close=True)
+            workspace = create_workspace(Path(temp_dir))
+            input_path = workspace.work_dir / f"model{upload.extension}"
+            await save_upload(upload, input_path)
 
             placed_object_count = 1
-            if extension == ".3mf":
-                geometry_path = work_dir / "geometry.3mf"
-                try:
-                    placed_object_count = await run_in_thread(write_geometry_3mf, input_path, geometry_path)
-                except INVALID_3MF_ERRORS as error:
-                    return json_error(400, f"Invalid 3MF file: {error}.")
-                except RaisedPartsError:
-                    return json_error(422, RAISED_PARTS_MESSAGE)
+            if upload.extension == ".3mf":
+                geometry_path = workspace.work_dir / "geometry.3mf"
+                placed_object_count = await reduce_3mf(input_path, geometry_path)
                 input_path = geometry_path
 
-            command = [
-                SLICER_COMMAND,
-                "--datadir",
-                str(config_dir),
-                "--printer-profile",
-                PRINTER_PROFILE,
-                "--print-profile",
-                PRINT_PROFILE,
-                "--material-profile",
-                MATERIAL_PROFILE,
-                "--center",
-                BED_CENTER,
-                "--threads",
-                "2",
-                "--binary-gcode=0",
-                "--export-gcode",
-                "--output",
-                str(output_path),
-                str(input_path),
-            ]
-            environment = {
-                "HOME": str(home_dir),
-                "TMPDIR": str(temp_files_dir),
-                "XDG_CACHE_HOME": str(home_dir / ".cache"),
-                "XDG_CONFIG_HOME": str(home_dir / ".config"),
-                "PATH": "/usr/local/bin:/usr/bin:/bin",
-                "LANG": "C.UTF-8",
-                "LC_ALL": "C.UTF-8",
-            }
-
-            try:
-                with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
-                    process = await asyncio.create_subprocess_exec(
-                        *command,
-                        cwd=work_dir,
-                        env=environment,
-                        stdout=stdout_file,
-                        stderr=stderr_file,
-                        start_new_session=True,
-                    )
-                    try:
-                        await asyncio.wait_for(process.wait(), timeout=SLICE_TIMEOUT_SECONDS)
-                    except TimeoutError:
-                        try:
-                            process.send_signal(signal.SIGTERM)
-                        except ProcessLookupError:
-                            pass
-                        try:
-                            await asyncio.wait_for(
-                                process.wait(),
-                                timeout=TERMINATION_GRACE_SECONDS,
-                            )
-                        except TimeoutError:
-                            try:
-                                process.kill()
-                            except ProcessLookupError:
-                                pass
-                            await process.wait()
-                        return slicer_failure(
-                            504,
-                            "Slicing exceeded the 180 second time limit.",
-                            process.returncode,
-                            stderr_path,
-                        )
-                    finally:
-                        if process.returncode is None:
-                            process.kill()
-                            await process.wait()
-            except FileNotFoundError:
-                LOGGER.exception("PrusaSlicer executable was not found")
-                return json_error(503, "PrusaSlicer is unavailable.")
-
-            # PrusaSlicer 2.9.2 crashes after it reports objects that print into each other.
-            if process.returncode == -signal.SIGSEGV and PATH_CONFLICT_MESSAGE in stdout_path.read_bytes():
-                LOGGER.info("PrusaSlicer crashed on overlapping objects")
-                return json_error(
-                    422, "Objects overlap on the print bed. Move them apart or combine them into one mesh."
-                )
-
-            if process.returncode != 0:
-                return slicer_error("PrusaSlicer failed to slice the uploaded model.", process.returncode, stderr_path)
-
-            if not output_path.is_file():
-                return slicer_error("PrusaSlicer completed without producing G-code.", process.returncode, stderr_path)
-
-            output_size = output_path.stat().st_size
-            if output_size == 0:
-                return slicer_failure(
-                    502,
-                    "PrusaSlicer produced an empty G-code file.",
-                    process.returncode,
-                    stderr_path,
-                )
-            if output_size > MAX_OUTPUT_BYTES:
-                return slicer_failure(
-                    502,
-                    "Generated G-code exceeds the 100 MiB output limit.",
-                    process.returncode,
-                    stderr_path,
-                )
-
-            gcode = output_path.read_bytes()
-            try:
-                sliced_object_count = count_sliced_objects(gcode)
-            except (KeyError, TypeError, ValueError):
-                LOGGER.exception("PrusaSlicer produced unexpected G-code")
-                return json_error(502, "PrusaSlicer produced unexpected G-code.")
-            if sliced_object_count < placed_object_count:
-                return json_error(
-                    422,
-                    f"Only {sliced_object_count} of {placed_object_count} objects fit on the print bed.",
-                )
+            returncode = await run_slicer(workspace, input_path)
+            check_slicer_exit(workspace, returncode)
+            gcode = read_gcode(workspace, returncode)
+            check_object_count(gcode, placed_object_count)
 
             return web.Response(
                 body=gcode,

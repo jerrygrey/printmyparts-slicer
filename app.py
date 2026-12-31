@@ -283,6 +283,7 @@ async def slice_model(request: web.Request) -> web.Response:
 
 
 async def _slice_model(request: web.Request) -> web.Response:
+    # pylint: disable=too-many-locals,too-many-return-statements,too-many-branches,too-many-statements
     upload_deadline = asyncio.get_running_loop().time() + UPLOAD_TIMEOUT_SECONDS
     try:
         async with asyncio.timeout_at(upload_deadline):

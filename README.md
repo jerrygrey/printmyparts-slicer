@@ -198,9 +198,12 @@ push to `main`:
 | **2. Real slice** | PrusaSlicer cannot turn the cube fixture into G-code |
 | **3. Resolved presets** | PrusaSlicer's resolved config does not name the expected printer, print, and material presets |
 | **4. API tests** | Validation, error codes, timeouts, 3MF reduction, or slicer environment isolation break a test |
+| **5. Code checks** | `ruff`, `mypy --strict`, or `pylint` reports a problem, or `pytest` fails |
 
 Gates 1–3 are part of `docker build`. Gate 4 runs inside the built image with no
-network and the same restrictions as production.
+network and the same restrictions as production. Gate 5 is the separate `checks`
+job. It runs on Python 3.15 without PrusaSlicer, so `pytest` skips the tests that
+need the real slicer there.
 
 Gate 3 shows why this matters. With a wrong vendor name in
 `config/PrusaSlicer.ini`, PrusaSlicer can fall back to default presets and still
@@ -215,7 +218,7 @@ produce G-code. The change looks plausible in review, but the build fails.
 - Builds are not fully reproducible: the base image tag can change between
   runs.
 - A failing check blocks a merge only if branch protection requires the `test`
-  job. A person reviews and merges each pull request.
+  and `checks` jobs. A person reviews and merges each pull request.
 
 **Run the gates locally**
 
@@ -229,6 +232,17 @@ docker run --rm --network none --read-only \
   --mount "type=bind,src=$PWD/tests,dst=/tests,readonly" \
   printmyparts-slicer:test \
   python -m unittest discover -s /tests -v
+```
+
+For gate 5, use a Python 3.15 virtual environment:
+
+```sh
+python -m pip install --requirement requirements-dev.txt
+ruff check .
+ruff format --check .
+mypy .
+pylint app.py tests
+pytest
 ```
 
 ## Licensing

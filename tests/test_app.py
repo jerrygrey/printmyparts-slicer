@@ -1,14 +1,17 @@
 import asyncio
 import io
+import logging
 import os
+import shutil
 import tempfile
 import threading
 import unittest
 import zipfile
 from pathlib import Path
+from typing import IO
 from unittest.mock import patch
 
-from aiohttp import FormData
+from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
 
 import app
@@ -44,10 +47,10 @@ def threemf_data(files: dict[str, bytes], compression: int = zipfile.ZIP_DEFLATE
 
 
 class FakeProcess:
-    def __init__(self, returncode: int = 0) -> None:
+    def __init__(self, returncode: int | None = 0) -> None:
         self.returncode = returncode
 
-    async def wait(self) -> int:
+    async def wait(self) -> int | None:
         return self.returncode
 
     def send_signal(self, _: int) -> None:
@@ -63,7 +66,7 @@ class TimeoutProcess(FakeProcess):
         self.wait_count = 0
         self.killed = False
 
-    async def wait(self) -> int:
+    async def wait(self) -> int | None:
         self.wait_count += 1
         if self.wait_count <= 2:
             await asyncio.Event().wait()
@@ -75,11 +78,11 @@ class TimeoutProcess(FakeProcess):
 
 class RunningProcess(FakeProcess):
     def __init__(self) -> None:
-        self.returncode = None
+        super().__init__(returncode=None)
         self.started = asyncio.Event()
         self.exited = asyncio.Event()
 
-    async def wait(self) -> int:
+    async def wait(self) -> int | None:
         await self.exited.wait()
         return self.returncode
 
@@ -90,7 +93,7 @@ class RunningProcess(FakeProcess):
 
 class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_dir = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
         app.WORK_DIR = Path(self.temp_dir.name)
         self.original_profile_dir = app.PROFILE_BUNDLE_DIR
         app.PROFILE_BUNDLE_DIR = Path(self.temp_dir.name) / "profiles"
@@ -130,8 +133,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             "invalid header in second part": file_part + b"--B\r\ninvalid header\r\n\r\nx\r\n--B--\r\n",
             "overlong header": b"--B\r\nX-Long: " + b"a" * 20000 + b"\r\n\r\nsolid\r\n--B--\r\n",
             "nested multipart": (
-                b"--B\r\nContent-Type: multipart/mixed; boundary=C\r\n\r\n"
-                b"--C\r\n\r\nsolid\r\n--C--\r\n--B--\r\n"
+                b"--B\r\nContent-Type: multipart/mixed; boundary=C\r\n\r\n--C\r\n\r\nsolid\r\n--C--\r\n--B--\r\n"
             ),
         }
         for name, body in bodies.items():
@@ -157,10 +159,10 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         copied_profiles: set[str] = set()
         copied_app_config: str = ""
 
-        async def fake_exec(*command: str, **kwargs: object) -> FakeProcess:
+        async def fake_exec(*command: str, env: dict[str, str], **_: object) -> FakeProcess:
             nonlocal copied_app_config
             captured_command.extend(command)
-            captured_environment.update(kwargs["env"])
+            captured_environment.update(env)
             config_dir = Path(command[command.index("--datadir") + 1])
             copied_profiles.update(path.name for path in (config_dir / "vendor").iterdir())
             copied_app_config = (config_dir / "PrusaSlicer.ini").read_text()
@@ -169,7 +171,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             return FakeProcess()
 
         with (
-            patch.object(app.asyncio, "create_subprocess_exec", side_effect=fake_exec),
+            patch.object(asyncio, "create_subprocess_exec", side_effect=fake_exec),
             patch.dict(os.environ, {"DATABASE_URL": "must-not-reach-slicer"}),
         ):
             response = await self.client.post(
@@ -182,9 +184,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await response.read(), GCODE)
         self.assertEqual(captured_command[0], app.SLICER_COMMAND)
         self.assertEqual(
-            captured_command[
-                captured_command.index("--printer-profile") + 1
-            ],
+            captured_command[captured_command.index("--printer-profile") + 1],
             app.PRINTER_PROFILE,
         )
         self.assertEqual(captured_command[captured_command.index("--print-profile") + 1], app.PRINT_PROFILE)
@@ -245,7 +245,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 model = original_model.replace("utf-8", encoding)
                 files[THREEMF_MODEL_FILE] = model.encode(encoding)
                 contents = threemf_data(files)
-                with patch.object(app.asyncio, "create_subprocess_exec", side_effect=fake_exec):
+                with patch.object(asyncio, "create_subprocess_exec", side_effect=fake_exec):
                     response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
                 self.assertEqual(response.status, 200)
                 self.assertEqual(sliced_files, expected)
@@ -309,7 +309,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         async def failing_exec(*_: str, **__: object) -> FakeProcess:
             return FakeProcess(returncode=1)
 
-        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=failing_exec):
+        with patch.object(asyncio, "create_subprocess_exec", side_effect=failing_exec):
             response = await self.client.post(
                 "/v1/slice",
                 data=upload_data("model.stl", cube_stl),
@@ -321,7 +321,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         async def no_output_exec(*_: str, **__: object) -> FakeProcess:
             return FakeProcess()
 
-        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=no_output_exec):
+        with patch.object(asyncio, "create_subprocess_exec", side_effect=no_output_exec):
             response = await self.client.post(
                 "/v1/slice",
                 data=upload_data("model.stl", self.cube_stl, "model/stl"),
@@ -338,14 +338,20 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             (1, "model.stl: Loading of a model file failed."),
         ):
 
-            async def rejecting_exec(*_: str, **kwargs: object) -> FakeProcess:
-                kwargs["stderr"].write(f"{message}\n".encode())
-                kwargs["stderr"].flush()
+            async def rejecting_exec(
+                *_: str,
+                stderr: IO[bytes],
+                message: str = message,
+                returncode: int = returncode,
+                **__: object,
+            ) -> FakeProcess:
+                stderr.write(f"{message}\n".encode())
+                stderr.flush()
                 return FakeProcess(returncode)
 
             with (
                 self.subTest(message),
-                patch.object(app.asyncio, "create_subprocess_exec", side_effect=rejecting_exec),
+                patch.object(asyncio, "create_subprocess_exec", side_effect=rejecting_exec),
             ):
                 response = await self.client.post(
                     "/v1/slice",
@@ -358,12 +364,12 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 )
 
     async def test_reports_other_slicer_messages_as_bad_gateway(self) -> None:
-        async def broken_exec(*_: str, **kwargs: object) -> FakeProcess:
-            kwargs["stderr"].write(b"Error while loading config from profiles\n")
-            kwargs["stderr"].flush()
+        async def broken_exec(*_: str, stderr: IO[bytes], **__: object) -> FakeProcess:
+            stderr.write(b"Error while loading config from profiles\n")
+            stderr.flush()
             return FakeProcess(returncode=1)
 
-        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=broken_exec):
+        with patch.object(asyncio, "create_subprocess_exec", side_effect=broken_exec):
             response = await self.client.post(
                 "/v1/slice",
                 data=upload_data("model.stl", self.cube_stl, "model/stl"),
@@ -381,7 +387,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             return process
 
         with (
-            patch.object(app.asyncio, "create_subprocess_exec", side_effect=hanging_exec),
+            patch.object(asyncio, "create_subprocess_exec", side_effect=hanging_exec),
             patch.object(app, "SLICE_TIMEOUT_SECONDS", 0.01),
             patch.object(app, "TERMINATION_GRACE_SECONDS", 0.01),
         ):
@@ -400,7 +406,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             process.started.set()
             return process
 
-        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=running_exec):
+        with patch.object(asyncio, "create_subprocess_exec", side_effect=running_exec):
             data = upload_data("model.stl", self.cube_stl, "model/stl")
             request = asyncio.create_task(self.client.post("/v1/slice", data=data))
             await asyncio.wait_for(process.started.wait(), timeout=5)
@@ -430,9 +436,9 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
 
     def test_service_cancels_abandoned_requests(self) -> None:
         with (
-            patch.object(app.shutil, "which", return_value=app.SLICER_COMMAND),
-            patch.object(app.logging, "basicConfig"),
-            patch.object(app.web, "run_app") as run_app,
+            patch.object(shutil, "which", return_value=app.SLICER_COMMAND),
+            patch.object(logging, "basicConfig"),
+            patch.object(web, "run_app") as run_app,
         ):
             app.main()
         self.assertTrue(run_app.call_args.kwargs["handler_cancellation"])

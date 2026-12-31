@@ -29,7 +29,7 @@ def layout_3mf(model: str) -> FormData:
 @unittest.skipUnless(shutil.which(app.SLICER_COMMAND), "PrusaSlicer is not installed")
 class MissingObjectsTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_dir = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
         app.WORK_DIR = Path(self.temp_dir.name)
         self.model = (OVERSIZED_LAYOUT / MODEL_FILE).read_text()
         self.client = TestClient(TestServer(app.create_app()))

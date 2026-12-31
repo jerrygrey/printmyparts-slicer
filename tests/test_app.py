@@ -296,6 +296,19 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 400)
                 self.assertIn(reason, (await response.json())["error"])
 
+    async def test_rejects_3mf_with_too_many_objects(self) -> None:
+        invalid_models = read_fixtures("invalid")
+        cases = (
+            ("MAX_3MF_OBJECT_ENTRIES", 5, "many_objects.model", "contains too many objects"),
+            ("MAX_3MF_PLACED_OBJECTS", 3, "repeated_components.model", "places too many objects"),
+        )
+        for limit_name, limit, fixture, reason in cases:
+            with self.subTest(limit_name), patch.object(app, limit_name, limit):
+                contents = threemf_data({THREEMF_MODEL_FILE: invalid_models[fixture]})
+                response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
+                self.assertEqual(response.status, 400)
+                self.assertIn(reason, (await response.json())["error"])
+
     async def test_3mf_processing_has_a_time_limit(self) -> None:
         contents = threemf_data(read_fixtures("settings_3mf"))
         with patch.object(app, "THREEMF_TIMEOUT_SECONDS", -1):

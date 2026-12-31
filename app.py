@@ -66,6 +66,8 @@ THREEMF_ALLOWED_ATTRIBUTES = {
     "metadata": ("name", "type", "key", "value"),
 }
 MAX_3MF_COMPONENT_DEPTH = 10
+MAX_3MF_OBJECT_ENTRIES: int = 10_000
+MAX_3MF_PLACED_OBJECTS: int = 1_000
 OBJECTS_INFO_MARKER = b"\n; objects_info = "
 INVALID_3MF_ERRORS = (
     zipfile.BadZipFile,
@@ -107,14 +109,18 @@ class PlacedObjects:
     def __init__(self) -> None:
         self.model_path = ""
         self.object_key = ("", "")
+        self.entry_count = 0
         self.components: dict[tuple[str, str], list[tuple[str, str]]] = {}
         self.items: list[tuple[str, str]] = []
 
     def add_element(self, tag: str, attributes: dict[str, str]) -> None:
+        if tag not in ("object", "component", "item"):
+            return
+        self.entry_count += 1
+        if self.entry_count > MAX_3MF_OBJECT_ENTRIES:
+            raise ValueError("It contains too many objects, components, and build items")
         if tag == "object":
             self.object_key = (self.model_path, attributes.get("id", ""))
-            return
-        if tag not in ("component", "item"):
             return
 
         path = attributes.get("p:path") or self.model_path
@@ -129,6 +135,8 @@ class PlacedObjects:
         total = 0
         for key in self.items:
             total += self._count_object(key, counts, 1)
+        if total > MAX_3MF_PLACED_OBJECTS:
+            raise ValueError("It places too many objects on the bed")
         return total
 
     def _count_object(self, key: tuple[str, str], counts: dict[tuple[str, str], int], depth: int) -> int:

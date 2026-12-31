@@ -384,6 +384,16 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         for returncode, message in (
             (0, "All objects are outside of the print volume."),
             (1, "model.stl: Loading of a model file failed."),
+            (
+                1,
+                (
+                    "No layers were detected. You might want to repair your STL file(s) "
+                    "or check their size or thickness and retry."
+                ),
+            ),
+            (1, "The print is empty. The model is not printable with current print settings."),
+            (1, "There is an object with no extrusions in the first layer.\nObject name: model.stl"),
+            (1, 'geometry.3mf: The 3MF file does not contain a valid mesh.\n\n"geometry.3mf"'),
         ):
 
             async def rejecting_exec(

@@ -100,6 +100,7 @@ MODEL_ERROR_MESSAGES = (
     "There is an object with no extrusions in the first layer.",
     "The 3MF file does not contain a valid mesh.",
 )
+PATH_CONFLICT_MESSAGE: bytes = b"gcode path conflicts found"
 RAISED_PARTS_MESSAGE: str = (
     "The 3MF has an assembly with parts at different heights, which would all be dropped to the bed. "
     "Combine its parts into one mesh and try again."
@@ -440,6 +441,7 @@ async def _slice_model(request: web.Request) -> web.Response:
                 )
             input_path = work_dir / f"model{extension}"
             output_path = work_dir / "result.gcode"
+            stdout_path = work_dir / "slicer.stdout"
             stderr_path = work_dir / "slicer.stderr"
 
             upload_size = 0
@@ -509,12 +511,12 @@ async def _slice_model(request: web.Request) -> web.Response:
             }
 
             try:
-                with stderr_path.open("wb") as stderr_file:
+                with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
                     process = await asyncio.create_subprocess_exec(
                         *command,
                         cwd=work_dir,
                         env=environment,
-                        stdout=asyncio.subprocess.DEVNULL,
+                        stdout=stdout_file,
                         stderr=stderr_file,
                         start_new_session=True,
                     )
@@ -549,6 +551,13 @@ async def _slice_model(request: web.Request) -> web.Response:
             except FileNotFoundError:
                 LOGGER.exception("PrusaSlicer executable was not found")
                 return json_error(503, "PrusaSlicer is unavailable.")
+
+            # PrusaSlicer 2.9.2 crashes after it reports objects that print into each other.
+            if process.returncode == -signal.SIGSEGV and PATH_CONFLICT_MESSAGE in stdout_path.read_bytes():
+                LOGGER.info("PrusaSlicer crashed on overlapping objects")
+                return json_error(
+                    422, "Objects overlap on the print bed. Move them apart or combine them into one mesh."
+                )
 
             if process.returncode != 0:
                 return slicer_error("PrusaSlicer failed to slice the uploaded model.", process.returncode, stderr_path)

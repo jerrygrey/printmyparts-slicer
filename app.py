@@ -145,13 +145,12 @@ class PlacedObjects:
 
 
 def count_sliced_objects(gcode: bytes) -> int:
-    marker_start = gcode.find(OBJECTS_INFO_MARKER)
-    if marker_start == -1:
-        return 0
-    start = marker_start + len(OBJECTS_INFO_MARKER)
+    start = gcode.index(OBJECTS_INFO_MARKER) + len(OBJECTS_INFO_MARKER)
     end = gcode.index(b"\n", start)
-    objects_info = json.loads(gcode[start:end])
-    return len(objects_info["objects"])
+    objects = json.loads(gcode[start:end])["objects"]
+    if not isinstance(objects, list):
+        raise TypeError("objects_info does not contain a list of objects")
+    return len(objects)
 
 
 def write_geometry_xml(source: IO[bytes], target: IO[bytes], placed_objects: PlacedObjects, deadline: float) -> None:
@@ -435,7 +434,11 @@ async def _slice_model(request: web.Request) -> web.Response:
                 return json_error(502, "Generated G-code exceeds the 100 MiB output limit.")
 
             gcode = output_path.read_bytes()
-            sliced_object_count = count_sliced_objects(gcode)
+            try:
+                sliced_object_count = count_sliced_objects(gcode)
+            except (KeyError, TypeError, ValueError):
+                LOGGER.exception("PrusaSlicer produced unexpected G-code")
+                return json_error(502, "PrusaSlicer produced unexpected G-code.")
             if sliced_object_count < placed_object_count:
                 return json_error(
                     422,

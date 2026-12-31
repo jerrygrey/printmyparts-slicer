@@ -212,8 +212,8 @@ produce G-code. The change looks plausible in review, but the build fails.
   use a fake slicer process. Only object placement and missing objects are
   tested with the real PrusaSlicer. Changing a preset or adding a slicer flag in
   `app.py` can pass CI, so review those lines by hand.
-- Builds are not fully reproducible: the base image tag and indirect
-  dependencies can change between runs.
+- Builds are not fully reproducible: the base image tag can change between
+  runs.
 - A failing check blocks a merge only if branch protection requires the `test`
   job. A person reviews and merges each pull request.
 

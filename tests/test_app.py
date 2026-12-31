@@ -71,6 +71,7 @@ class TimeoutProcess(FakeProcess):
 
     def kill(self) -> None:
         self.killed = True
+        self.returncode = -9
 
 
 class RunningProcess(FakeProcess):
@@ -296,6 +297,19 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 400)
                 self.assertIn(reason, (await response.json())["error"])
 
+    async def test_rejects_3mf_with_too_many_objects(self) -> None:
+        invalid_models = read_fixtures("invalid")
+        cases = (
+            ("MAX_3MF_OBJECT_ENTRIES", 5, "many_objects.model", "contains too many objects"),
+            ("MAX_3MF_PLACED_OBJECTS", 3, "repeated_components.model", "places too many objects"),
+        )
+        for limit_name, limit, fixture, reason in cases:
+            with self.subTest(limit_name), patch.object(app, limit_name, limit):
+                contents = threemf_data({THREEMF_MODEL_FILE: invalid_models[fixture]})
+                response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
+                self.assertEqual(response.status, 400)
+                self.assertIn(reason, (await response.json())["error"])
+
     async def test_3mf_processing_has_a_time_limit(self) -> None:
         contents = threemf_data(read_fixtures("settings_3mf"))
         with patch.object(app, "THREEMF_TIMEOUT_SECONDS", -1):
@@ -307,21 +321,28 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         cube_stl = (FIXTURES_DIR / "cube.stl").read_bytes()
 
         async def failing_exec(*_: str, **__: object) -> FakeProcess:
-            return FakeProcess(returncode=1)
+            return FakeProcess(returncode=-9)
 
-        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=failing_exec):
+        with (
+            patch.object(app.asyncio, "create_subprocess_exec", side_effect=failing_exec),
+            self.assertLogs(app.LOGGER, "ERROR") as logs,
+        ):
             response = await self.client.post(
                 "/v1/slice",
                 data=upload_data("model.stl", cube_stl),
             )
         self.assertEqual(response.status, 502)
         self.assertIn("PrusaSlicer failed", (await response.json())["error"])
+        self.assertIn("returncode=-9 stderr=''", logs.output[0])
 
     async def test_returns_gateway_error_when_output_is_missing(self) -> None:
         async def no_output_exec(*_: str, **__: object) -> FakeProcess:
             return FakeProcess()
 
-        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=no_output_exec):
+        with (
+            patch.object(app.asyncio, "create_subprocess_exec", side_effect=no_output_exec),
+            self.assertLogs(app.LOGGER, "ERROR") as logs,
+        ):
             response = await self.client.post(
                 "/v1/slice",
                 data=upload_data("model.stl", self.cube_stl, "model/stl"),
@@ -331,6 +352,33 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             (await response.json())["error"],
             "PrusaSlicer completed without producing G-code.",
         )
+        self.assertIn("without producing G-code. returncode=0", logs.output[0])
+
+    async def test_logs_empty_and_oversized_output(self) -> None:
+        outputs = [b"", GCODE]
+
+        async def bad_output_exec(*command: str, **_: object) -> FakeProcess:
+            output_index = command.index("--output") + 1
+            Path(command[output_index]).write_bytes(outputs.pop(0))
+            return FakeProcess()
+
+        for message in (
+            "PrusaSlicer produced an empty G-code file.",
+            "Generated G-code exceeds the 100 MiB output limit.",
+        ):
+            with (
+                self.subTest(message),
+                patch.object(asyncio, "create_subprocess_exec", side_effect=bad_output_exec),
+                patch.object(app, "MAX_OUTPUT_BYTES", 4),
+                self.assertLogs(app.LOGGER, "ERROR") as logs,
+            ):
+                response = await self.client.post(
+                    "/v1/slice",
+                    data=upload_data("model.stl", self.cube_stl, "model/stl"),
+                )
+                self.assertEqual(response.status, 502)
+                self.assertEqual((await response.json())["error"], message)
+                self.assertIn(f"{message} returncode=0", logs.output[0])
 
     async def test_reports_rejected_models_as_unprocessable(self) -> None:
         for returncode, message in (
@@ -356,6 +404,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             with (
                 self.subTest(message),
                 patch.object(app.asyncio, "create_subprocess_exec", side_effect=rejecting_exec),
+                self.assertLogs(app.LOGGER, "INFO") as logs,
             ):
                 response = await self.client.post(
                     "/v1/slice",
@@ -366,14 +415,20 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                     (await response.json())["error"],
                     f"PrusaSlicer rejected the model: {message}",
                 )
+                self.assertEqual(logs.records[0].levelname, "INFO")
+                self.assertIn(f"returncode={returncode} stderr={message!r}", logs.output[0])
 
-    async def test_reports_other_slicer_messages_as_bad_gateway(self) -> None:
+    async def test_logs_other_slicer_messages_without_returning_them(self) -> None:
         async def broken_exec(*_: str, **kwargs: object) -> FakeProcess:
-            kwargs["stderr"].write(b"Error while loading config from profiles\n")
+            message = f"Error while loading {kwargs['cwd']}/config\nERROR:slicer:forged\n"
+            kwargs["stderr"].write(message.encode())
             kwargs["stderr"].flush()
             return FakeProcess(returncode=1)
 
-        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=broken_exec):
+        with (
+            patch.object(app.asyncio, "create_subprocess_exec", side_effect=broken_exec),
+            self.assertLogs(app.LOGGER, "ERROR") as logs,
+        ):
             response = await self.client.post(
                 "/v1/slice",
                 data=upload_data("model.stl", self.cube_stl, "model/stl"),
@@ -381,7 +436,11 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 502)
         self.assertEqual(
             (await response.json())["error"],
-            "PrusaSlicer failed: Error while loading config from profiles",
+            "PrusaSlicer failed to slice the uploaded model.",
+        )
+        self.assertIn(
+            r"returncode=1 stderr='Error while loading <workdir>/config\nERROR:slicer:forged'",
+            logs.output[0],
         )
 
     async def test_terminates_timed_out_slice(self) -> None:
@@ -394,6 +453,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             patch.object(app.asyncio, "create_subprocess_exec", side_effect=hanging_exec),
             patch.object(app, "SLICE_TIMEOUT_SECONDS", 0.01),
             patch.object(app, "TERMINATION_GRACE_SECONDS", 0.01),
+            self.assertLogs(app.LOGGER, "ERROR") as logs,
         ):
             response = await self.client.post(
                 "/v1/slice",
@@ -402,6 +462,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status, 504)
         self.assertTrue(process.killed)
+        self.assertIn("time limit. returncode=-9", logs.output[0])
 
     async def test_client_disconnect_kills_slicer_and_frees_the_slot(self) -> None:
         process = RunningProcess()

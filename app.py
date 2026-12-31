@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import logging
 import os
 import shutil
@@ -62,6 +63,8 @@ THREEMF_ALLOWED_ATTRIBUTES = {
     "volume": ("firstid", "lastid"),
     "metadata": ("name", "type", "key", "value"),
 }
+MAX_3MF_COMPONENT_DEPTH = 10
+OBJECTS_INFO_MARKER = b"\n; objects_info = "
 INVALID_3MF_ERRORS = (
     zipfile.BadZipFile,
     zlib.error,
@@ -89,7 +92,60 @@ def slicer_error(stderr_path: Path, fallback: str) -> web.Response:
     return json_error(502, fallback)
 
 
-def write_geometry_xml(source: IO[bytes], target: IO[bytes], deadline: float) -> None:
+class PlacedObjects:
+    """Counts the objects a 3MF places on the bed, as PrusaSlicer does: one per mesh, not per assembly."""
+
+    def __init__(self) -> None:
+        self.model_path = ""
+        self.object_key = ("", "")
+        self.components: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        self.items: list[tuple[str, str]] = []
+
+    def add_element(self, tag: str, attributes: dict[str, str]) -> None:
+        if tag == "object":
+            self.object_key = (self.model_path, attributes.get("id", ""))
+            return
+        if tag not in ("component", "item"):
+            return
+
+        path = attributes.get("p:path") or self.model_path
+        referenced_key = (path, attributes.get("objectid", ""))
+        if tag == "component":
+            self.components.setdefault(self.object_key, []).append(referenced_key)
+        elif attributes.get("printable") != "0":
+            self.items.append(referenced_key)
+
+    def count(self) -> int:
+        counts: dict[tuple[str, str], int] = {}
+        total = 0
+        for key in self.items:
+            total += self._count_object(key, counts, 1)
+        return total
+
+    def _count_object(self, key: tuple[str, str], counts: dict[tuple[str, str], int], depth: int) -> int:
+        if depth > MAX_3MF_COMPONENT_DEPTH:
+            raise ValueError("Components are nested too deeply")
+        if key not in self.components:
+            return 1
+        if key not in counts:
+            total = 0
+            for component_key in self.components[key]:
+                total += self._count_object(component_key, counts, depth + 1)
+            counts[key] = total
+        return counts[key]
+
+
+def count_sliced_objects(gcode: bytes) -> int:
+    marker_start = gcode.find(OBJECTS_INFO_MARKER)
+    if marker_start == -1:
+        return 0
+    start = marker_start + len(OBJECTS_INFO_MARKER)
+    end = gcode.index(b"\n", start)
+    objects_info = json.loads(gcode[start:end])
+    return len(objects_info["objects"])
+
+
+def write_geometry_xml(source: IO[bytes], target: IO[bytes], placed_objects: PlacedObjects, deadline: float) -> None:
     kept_elements: list[bool] = []
     in_version = False
 
@@ -106,6 +162,7 @@ def write_geometry_xml(source: IO[bytes], target: IO[bytes], deadline: float) ->
         if not keep:
             return
 
+        placed_objects.add_element(tag, attributes)
         target.write(f"<{tag}".encode())
         for name in THREEMF_ALLOWED_ATTRIBUTES[tag]:
             if name in attributes:
@@ -149,7 +206,8 @@ def write_geometry_xml(source: IO[bytes], target: IO[bytes], deadline: float) ->
     parser.Parse(b"", True)
 
 
-def write_geometry_3mf(source_path: Path, target_path: Path) -> None:
+def write_geometry_3mf(source_path: Path, target_path: Path) -> int:
+    placed_objects = PlacedObjects()
     deadline = time.monotonic() + THREEMF_TIMEOUT_SECONDS
     with (
         zipfile.ZipFile(source_path) as source,
@@ -176,7 +234,9 @@ def write_geometry_3mf(source_path: Path, target_path: Path) -> None:
                 target.open(name, "w", force_zip64=True) as target_file,
                 io.BufferedWriter(target_file, CHUNK_SIZE) as buffered_target,
             ):
-                write_geometry_xml(source_file, buffered_target, deadline)
+                placed_objects.model_path = f"/{name}"
+                write_geometry_xml(source_file, buffered_target, placed_objects, deadline)
+    return placed_objects.count()
 
 
 async def healthz(_: web.Request) -> web.Response:
@@ -267,10 +327,11 @@ async def _slice_model(request: web.Request) -> web.Response:
             if extra_part is not None:
                 return json_error(400, "Provide exactly one uploaded file in the 'file' field.", close=True)
 
+            placed_object_count = 1
             if extension == ".3mf":
                 geometry_path = work_dir / "geometry.3mf"
                 try:
-                    await asyncio.to_thread(write_geometry_3mf, input_path, geometry_path)
+                    placed_object_count = await asyncio.to_thread(write_geometry_3mf, input_path, geometry_path)
                 except INVALID_3MF_ERRORS as error:
                     return json_error(400, f"Invalid 3MF file: {error}.")
                 input_path = geometry_path
@@ -350,8 +411,16 @@ async def _slice_model(request: web.Request) -> web.Response:
             if output_size > MAX_OUTPUT_BYTES:
                 return json_error(502, "Generated G-code exceeds the 100 MiB output limit.")
 
+            gcode = output_path.read_bytes()
+            sliced_object_count = count_sliced_objects(gcode)
+            if sliced_object_count < placed_object_count:
+                return json_error(
+                    422,
+                    f"Only {sliced_object_count} of {placed_object_count} objects fit on the print bed.",
+                )
+
             return web.Response(
-                body=output_path.read_bytes(),
+                body=gcode,
                 content_type="application/octet-stream",
                 headers={"Content-Disposition": 'attachment; filename="print.gcode"'},
             )

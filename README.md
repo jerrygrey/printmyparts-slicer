@@ -53,7 +53,8 @@ infill and every other print setting.
 **3MF reduction.** A 3MF can carry settings and raw G-code, so the service
 rebuilds it from an allowlist before slicing. It keeps geometry, placement, and
 volume types such as negative volumes. It drops embedded settings, custom
-G-code, object names, and painted features.
+G-code, object names, and painted features. If any printable object does not fit
+on the bed, the request fails with `422` instead of returning partial G-code.
 
 **Isolation.** `docker-compose.yml` runs the service as a non-root user with a
 read-only root filesystem, no Linux capabilities, 2 CPUs, 2 GB of memory, and an
@@ -207,10 +208,10 @@ produce G-code. The change looks plausible in review, but the build fails.
 
 **What CI does not prove**
 
-- The build and `app.py` define the slicer command separately, and the API tests
-  use a fake slicer process. Changing a preset or adding a slicer flag in
+- The build and `app.py` define the slicer command separately, and most API tests
+  use a fake slicer process. Only object placement and missing objects are
+  tested with the real PrusaSlicer. Changing a preset or adding a slicer flag in
   `app.py` can pass CI, so review those lines by hand.
-- No gate slices a 3MF with the real PrusaSlicer.
 - Builds are not fully reproducible: the base image tag and indirect
   dependencies can change between runs.
 - A failing check blocks a merge only if branch protection requires the `test`

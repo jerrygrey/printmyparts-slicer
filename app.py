@@ -93,14 +93,23 @@ def json_error(status: int, message: str, *, close: bool = False) -> web.Respons
     return response
 
 
-def slicer_error(stderr_path: Path, fallback: str) -> web.Response:
+def read_stderr_tail(stderr_path: Path) -> str:
     detail = stderr_path.read_bytes()[-2048:].decode("utf-8", errors="replace").strip()
-    detail = detail.replace(str(stderr_path.parent), "<workdir>")
+    return detail.replace(str(stderr_path.parent), "<workdir>")
+
+
+def slicer_failure(status: int, message: str, returncode: int | None, stderr_path: Path) -> web.Response:
+    # %r keeps untrusted slicer output on one log line.
+    LOGGER.error("%s returncode=%s stderr=%r", message, returncode, read_stderr_tail(stderr_path))
+    return json_error(status, message)
+
+
+def slicer_error(message: str, returncode: int | None, stderr_path: Path) -> web.Response:
+    detail = read_stderr_tail(stderr_path)
     if detail.endswith(MODEL_ERROR_MESSAGES):
+        LOGGER.info("PrusaSlicer rejected the model. returncode=%s stderr=%r", returncode, detail)
         return json_error(422, f"PrusaSlicer rejected the model: {detail[-1200:]}")
-    if detail:
-        return json_error(502, f"PrusaSlicer failed: {detail[-1200:]}")
-    return json_error(502, fallback)
+    return slicer_failure(502, message, returncode, stderr_path)
 
 
 class PlacedObjects:
@@ -421,7 +430,12 @@ async def _slice_model(request: web.Request) -> web.Response:
                             except ProcessLookupError:
                                 pass
                             await process.wait()
-                        return json_error(504, "Slicing exceeded the 180 second time limit.")
+                        return slicer_failure(
+                            504,
+                            "Slicing exceeded the 180 second time limit.",
+                            process.returncode,
+                            stderr_path,
+                        )
                     finally:
                         if process.returncode is None:
                             process.kill()
@@ -431,16 +445,26 @@ async def _slice_model(request: web.Request) -> web.Response:
                 return json_error(503, "PrusaSlicer is unavailable.")
 
             if process.returncode != 0:
-                return slicer_error(stderr_path, "PrusaSlicer failed to slice the uploaded model.")
+                return slicer_error("PrusaSlicer failed to slice the uploaded model.", process.returncode, stderr_path)
 
             if not output_path.is_file():
-                return slicer_error(stderr_path, "PrusaSlicer completed without producing G-code.")
+                return slicer_error("PrusaSlicer completed without producing G-code.", process.returncode, stderr_path)
 
             output_size = output_path.stat().st_size
             if output_size == 0:
-                return json_error(502, "PrusaSlicer produced an empty G-code file.")
+                return slicer_failure(
+                    502,
+                    "PrusaSlicer produced an empty G-code file.",
+                    process.returncode,
+                    stderr_path,
+                )
             if output_size > MAX_OUTPUT_BYTES:
-                return json_error(502, "Generated G-code exceeds the 100 MiB output limit.")
+                return slicer_failure(
+                    502,
+                    "Generated G-code exceeds the 100 MiB output limit.",
+                    process.returncode,
+                    stderr_path,
+                )
 
             gcode = output_path.read_bytes()
             sliced_object_count = count_sliced_objects(gcode)

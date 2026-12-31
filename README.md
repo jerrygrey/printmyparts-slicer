@@ -156,14 +156,14 @@ Errors from this endpoint are JSON with a single `error` field:
 | `411` | `Content-Length` is missing |
 | `413` | File is larger than 25 MiB |
 | `415` | Request is not `multipart/form-data`, or the file type is unsupported |
+| `422` | PrusaSlicer cannot load the model, or nothing in it fits on the bed |
 | `500` | The service could not process the files |
 | `502` | PrusaSlicer failed, or produced missing, empty, or oversized G-code |
 | `503` | Another slice is running, or PrusaSlicer is unavailable |
 | `504` | Slicing took longer than 180 seconds |
 
-Retry a busy `503` after a short delay; there is no `Retry-After` header. A
-`502` often means the model itself cannot be sliced, for example because it is
-damaged or does not fit the printer. Unknown paths (`404`) and wrong methods
+Retry a busy `503` after a short delay; there is no `Retry-After` header. Do not
+retry a `422`, because the model itself is the problem. Unknown paths (`404`) and wrong methods
 (`405`) return plain text.
 
 **Limits**

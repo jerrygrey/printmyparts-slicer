@@ -316,13 +316,38 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             "PrusaSlicer completed without producing G-code.",
         )
 
-    async def test_reports_slicer_message_when_output_is_missing(self) -> None:
-        async def outside_volume_exec(*_: str, **kwargs: object) -> FakeProcess:
-            kwargs["stderr"].write(b"All objects are outside of the print volume.\n")
-            kwargs["stderr"].flush()
-            return FakeProcess()
+    async def test_reports_rejected_models_as_unprocessable(self) -> None:
+        for returncode, message in (
+            (0, "All objects are outside of the print volume."),
+            (1, "model.stl: Loading of a model file failed."),
+        ):
 
-        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=outside_volume_exec):
+            async def rejecting_exec(*_: str, **kwargs: object) -> FakeProcess:
+                kwargs["stderr"].write(f"{message}\n".encode())
+                kwargs["stderr"].flush()
+                return FakeProcess(returncode)
+
+            with (
+                self.subTest(message),
+                patch.object(app.asyncio, "create_subprocess_exec", side_effect=rejecting_exec),
+            ):
+                response = await self.client.post(
+                    "/v1/slice",
+                    data=upload_data("model.stl", self.cube_stl, "model/stl"),
+                )
+                self.assertEqual(response.status, 422)
+                self.assertEqual(
+                    (await response.json())["error"],
+                    f"PrusaSlicer rejected the model: {message}",
+                )
+
+    async def test_reports_other_slicer_messages_as_bad_gateway(self) -> None:
+        async def broken_exec(*_: str, **kwargs: object) -> FakeProcess:
+            kwargs["stderr"].write(b"Error while loading config from profiles\n")
+            kwargs["stderr"].flush()
+            return FakeProcess(returncode=1)
+
+        with patch.object(app.asyncio, "create_subprocess_exec", side_effect=broken_exec):
             response = await self.client.post(
                 "/v1/slice",
                 data=upload_data("model.stl", self.cube_stl, "model/stl"),
@@ -330,7 +355,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 502)
         self.assertEqual(
             (await response.json())["error"],
-            "PrusaSlicer failed: All objects are outside of the print volume.",
+            "PrusaSlicer failed: Error while loading config from profiles",
         )
 
     async def test_terminates_timed_out_slice(self) -> None:

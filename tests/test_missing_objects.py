@@ -50,6 +50,12 @@ class MissingObjectsTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/v1/slice", data=layout_3mf(model))
         self.assertEqual(response.status, 200)
 
+    async def test_rejects_overlapping_objects(self) -> None:
+        model = self.model.replace(" 380 100 0", " 105 100 0")
+        response = await self.client.post("/v1/slice", data=layout_3mf(model))
+        self.assertEqual(response.status, 422)
+        self.assertIn("Objects overlap", (await response.json())["error"])
+
     async def test_rejects_circular_components(self) -> None:
         model = self.model.replace('<component objectid="1"/>', '<component objectid="2"/>')
         response = await self.client.post("/v1/slice", data=layout_3mf(model))

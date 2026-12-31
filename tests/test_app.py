@@ -1,11 +1,13 @@
 import asyncio
 import io
 import os
+import signal
 import tempfile
 import threading
 import unittest
 import zipfile
 from pathlib import Path
+from typing import IO
 from unittest.mock import patch
 
 from aiohttp import FormData
@@ -386,6 +388,34 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             (await response.json())["error"],
             "PrusaSlicer failed: Error while loading config from profiles",
         )
+
+    async def test_reports_crash_on_overlapping_objects_as_unprocessable(self) -> None:
+        conflict = b"[error]   gcode path conflicts found between geometry and geometry\n"
+        cases = (
+            (-signal.SIGSEGV, conflict, 422, "Objects overlap"),
+            (-signal.SIGSEGV, b"", 502, "PrusaSlicer failed"),
+            (-signal.SIGKILL, conflict, 502, "PrusaSlicer failed"),
+        )
+        for returncode, output, status, error in cases:
+
+            async def crashing_exec(
+                *_: str,
+                stdout: IO[bytes],
+                output: bytes = output,
+                returncode: int = returncode,
+                **__: object,
+            ) -> FakeProcess:
+                stdout.write(output)
+                stdout.flush()
+                return FakeProcess(returncode)
+
+            with (
+                self.subTest(returncode=returncode, output=output),
+                patch.object(asyncio, "create_subprocess_exec", side_effect=crashing_exec),
+            ):
+                response = await self.client.post("/v1/slice", data=upload_data("model.stl", self.cube_stl))
+                self.assertEqual(response.status, status)
+                self.assertIn(error, (await response.json())["error"])
 
     async def test_terminates_timed_out_slice(self) -> None:
         process = TimeoutProcess()

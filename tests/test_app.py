@@ -16,6 +16,7 @@ import app
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 THREEMF_MODEL_FILE = "3D/3dmodel.model"
+GCODE = b'G28\n; objects_info = {"objects":[{"name":"model"}]}\n'
 
 
 def upload_data(filename: str, contents: bytes, content_type: str = "application/octet-stream") -> FormData:
@@ -164,7 +165,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
             copied_profiles.update(path.name for path in (config_dir / "vendor").iterdir())
             copied_app_config = (config_dir / "PrusaSlicer.ini").read_text()
             output_index = command.index("--output") + 1
-            Path(command[output_index]).write_bytes(b"; test gcode\nG28\n")
+            Path(command[output_index]).write_bytes(GCODE)
             return FakeProcess()
 
         with (
@@ -178,7 +179,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status, 200)
         self.assertEqual(response.content_type, "application/octet-stream")
-        self.assertEqual(await response.read(), b"; test gcode\nG28\n")
+        self.assertEqual(await response.read(), GCODE)
         self.assertEqual(captured_command[0], app.SLICER_COMMAND)
         self.assertEqual(
             captured_command[
@@ -235,7 +236,7 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 for name in archive.namelist():
                     sliced_files[name] = archive.read(name) + b"\n"
             output_index = command.index("--output") + 1
-            Path(command[output_index]).write_bytes(b"G28\n")
+            Path(command[output_index]).write_bytes(GCODE)
             return FakeProcess()
 
         for encoding in ("utf-8", "utf-16"):

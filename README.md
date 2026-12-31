@@ -199,7 +199,7 @@ push to `main`:
 | **1. Pinned slicer** | The installed PrusaSlicer package is not exactly `2.9.2+dfsg-1` |
 | **2. Real slice** | PrusaSlicer cannot turn the cube fixture into G-code |
 | **3. Resolved presets** | PrusaSlicer's resolved config does not name the expected printer, print, and material presets |
-| **4. API tests** | Validation, error codes, timeouts, 3MF reduction, or slicer environment isolation break a test |
+| **4. API tests** | Validation, error codes, timeouts, 3MF reduction, slicer environment isolation, or the presets in the service's G-code break a test |
 
 Gates 1–3 are part of `docker build`. Gate 4 runs inside the built image with no
 network and the same restrictions as production.
@@ -211,9 +211,10 @@ produce G-code. The change looks plausible in review, but the build fails.
 **What CI does not prove**
 
 - The build and `app.py` define the slicer command separately, and most API tests
-  use a fake slicer process. Only object placement and missing objects are
-  tested with the real PrusaSlicer. Changing a preset or adding a slicer flag in
-  `app.py` can pass CI, so review those lines by hand.
+  use a fake slicer process. Only object placement, missing objects, and presets
+  are tested with the real PrusaSlicer. The preset test checks the three preset
+  names, layer height, and infill density. A slicer flag added in `app.py` that
+  changes any other setting can pass CI, so review those lines by hand.
 - Builds are not fully reproducible: the base image tag can change between
   runs.
 - A failing check blocks a merge only if branch protection requires the `test`

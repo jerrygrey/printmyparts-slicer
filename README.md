@@ -55,6 +55,8 @@ rebuilds it from an allowlist before slicing. It keeps geometry, placement, and
 volume types such as negative volumes. It drops embedded settings, custom
 G-code, object names, and painted features. If any printable object does not fit
 on the bed, the request fails with `422` instead of returning partial G-code.
+PrusaSlicer drops each part of an assembly to the bed separately, so an assembly
+whose parts do not all have the same lowest height is also rejected with `422`.
 
 **Isolation.** `docker-compose.yml` runs the service as a non-root user with a
 read-only root filesystem, no Linux capabilities, 2 CPUs, 2 GB of memory, and an
@@ -156,7 +158,7 @@ Errors from this endpoint are JSON with a single `error` field:
 | `411` | `Content-Length` is missing |
 | `413` | File is larger than 25 MiB |
 | `415` | Request is not `multipart/form-data`, or the file type is unsupported |
-| `422` | PrusaSlicer cannot load the model, a printable object does not fit on the bed, or a part is too thin or small to print or has no printable first layer |
+| `422` | PrusaSlicer cannot load the model, a printable object does not fit on the bed, a part is too thin or small to print or has no printable first layer, or a 3MF assembly has parts at different heights |
 | `500` | The service could not process the files |
 | `502` | PrusaSlicer failed, or produced missing, empty, unexpected, or oversized G-code |
 | `503` | Another slice is running, or PrusaSlicer is unavailable |

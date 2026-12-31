@@ -156,7 +156,7 @@ Errors from this endpoint are JSON with a single `error` field:
 | `411` | `Content-Length` is missing |
 | `413` | File is larger than 25 MiB |
 | `415` | Request is not `multipart/form-data`, or the file type is unsupported |
-| `422` | PrusaSlicer cannot load the model, or a printable object does not fit on the bed |
+| `422` | PrusaSlicer cannot load the model, a printable object does not fit on the bed, or a part is too thin or small to print or has no printable first layer |
 | `500` | The service could not process the files |
 | `502` | PrusaSlicer failed, or produced missing, empty, or oversized G-code |
 | `503` | Another slice is running, or PrusaSlicer is unavailable |
@@ -178,9 +178,11 @@ retry a `422`, because the model itself is the problem. Unknown paths (`404`) an
 | XML nesting in a 3MF | 100 levels |
 | Different XML names in a 3MF file | 10,000 |
 | Single XML tag or comment in a 3MF | 1 MiB |
+| Objects, components, and build items listed in a 3MF | 10,000 in total |
+| Objects a 3MF places on the bed, counting each assembly part | 50 |
 
-A 3MF that exceeds an XML or reading limit, or contains a DOCTYPE, is rejected
-with `400`.
+A 3MF that exceeds an XML, object, or reading limit, or contains a DOCTYPE, is
+rejected with `400`.
 
 ## CI gates for agentic development
 

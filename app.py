@@ -218,6 +218,7 @@ def write_geometry_xml(source: IO[bytes], target: IO[bytes], placed_objects: Pla
 def write_geometry_3mf(source_path: Path, target_path: Path) -> int:
     placed_objects = PlacedObjects()
     deadline = time.monotonic() + THREEMF_TIMEOUT_SECONDS
+    source_size = source_path.stat().st_size
     with (
         zipfile.ZipFile(source_path) as source,
         zipfile.ZipFile(target_path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as target,
@@ -232,6 +233,9 @@ def write_geometry_3mf(source_path: Path, target_path: Path) -> int:
                 raise zipfile.BadZipFile("Duplicate file in archive")
             if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                 raise zipfile.BadZipFile("Unsupported compression method")
+            # Seeking there would raise OSError, which is reported as a server error.
+            if not 0 <= entry.header_offset < source_size:
+                raise zipfile.BadZipFile("File offset is outside the archive")
             entries[name] = entry
             unpacked_size += entry.file_size
         if unpacked_size > MAX_UNPACKED_3MF_BYTES:

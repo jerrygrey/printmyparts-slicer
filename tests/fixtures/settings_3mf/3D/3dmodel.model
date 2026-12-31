@@ -15,6 +15,9 @@
     </object>
   </resources>
   <build>
-    <item objectid="1" transform="1 0 0"/>
+    <item objectid="1" transform="1 0 0" printable="true"/>
+    <item objectid="1" transform="1 0 0" printable="0"/>
+    <item objectid="1" transform="1 0 0" printable="false"/>
+    <item objectid="1" transform="1 0 0" printable=" False "/>
   </build>
 </model>

@@ -46,6 +46,7 @@ APP_CONFIG_TEMPLATE = Path(__file__).parent / "config" / "PrusaSlicer.ini"
 THREEMF_GEOMETRY_FILE_SUFFIXES = (".model", "_rels/.rels", "metadata/slic3r_pe_model.config")
 THREEMF_VERSION_METADATA = "slic3rpe:Version3mf"
 THREEMF_VOLUME_TYPE_KEYS = {"modifier", "volume_type"}
+THREEMF_FALSE_VALUES = {"0", "false"}
 THREEMF_ALLOWED_ATTRIBUTES = {
     "Relationships": (),
     "Relationship": ("Target", "Type"),
@@ -60,7 +61,7 @@ THREEMF_ALLOWED_ATTRIBUTES = {
     "components": (),
     "component": ("objectid", "transform", "p:path"),
     "build": (),
-    "item": ("objectid", "transform", "p:path", "printable"),
+    "item": ("objectid", "transform", "p:path"),
     "config": (),
     "volume": ("firstid", "lastid"),
     "metadata": ("name", "type", "key", "value"),
@@ -141,7 +142,7 @@ class PlacedObjects:
         referenced_key = (path, attributes.get("objectid", ""))
         if tag == "component":
             self.components.setdefault(self.object_key, []).append(referenced_key)
-        elif attributes.get("printable") != "0":
+        else:
             self.items.append(referenced_key)
 
     def count(self) -> int:
@@ -186,9 +187,11 @@ def write_geometry_xml(source: IO[bytes], target: IO[bytes], placed_objects: Pla
         keep = tag in THREEMF_ALLOWED_ATTRIBUTES
         if tag == "metadata":
             keep = in_version or attributes.get("key") in THREEMF_VOLUME_TYPE_KEYS
-        if tag == "item" and attributes.get("printable") == "0":
-            # PrusaSlicer would include it when centering the printable objects.
-            keep = False
+        if tag == "item":
+            # PrusaSlicer would include unprintable items when centering. Kept items lose the attribute,
+            # because PrusaSlicer only reads it as a number and would skip "true".
+            printable = attributes.get("printable", "1").strip().lower()
+            keep = printable not in THREEMF_FALSE_VALUES
         kept_elements.append(keep)
         if not keep:
             return

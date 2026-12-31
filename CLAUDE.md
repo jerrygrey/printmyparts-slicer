@@ -52,15 +52,6 @@ Catch specific exceptions only; log sanitized, structured errors internally and 
 ### Small units
 Keep functions focused on one task and modules single-responsibility.
 
-## Never-Touch Boundaries
-Never commit secrets, passwords, and API keys.
-
-Do not modify without explicit approval:
-- `.env*` files and secrets
-- CI/CD, deployment, and infra configs
-- Database migrations and core schemas
-- Lockfiles (unless explicitly updating dependencies)
-
 ## Verification
 After making any code changes, you run:
 1. `ruff check .`

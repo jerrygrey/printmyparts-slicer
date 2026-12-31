@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import IO
 from unittest.mock import patch
 
-from aiohttp import FormData
+from aiohttp import ClientResponse, FormData
 from aiohttp.test_utils import TestClient, TestServer
 
 import app
@@ -138,6 +138,15 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         app.PROFILE_BUNDLE_DIR = self.original_profile_dir
         self.temp_dir.cleanup()
+
+    async def slice_with_output(self, gcode: bytes) -> ClientResponse:
+        async def fake_exec(*command: str, **_: object) -> FakeProcess:
+            output_index = command.index("--output") + 1
+            Path(command[output_index]).write_bytes(gcode)
+            return FakeProcess()
+
+        with patch.object(asyncio, "create_subprocess_exec", side_effect=fake_exec):
+            return await self.client.post("/v1/slice", data=upload_data("model.stl", self.cube_stl))
 
     async def test_healthz(self) -> None:
         response = await self.client.get("/healthz")
@@ -441,6 +450,29 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 502)
                 self.assertEqual((await response.json())["error"], message)
                 self.assertIn(f"{message} returncode=0", logs.output[0])
+
+    async def test_returns_gateway_error_when_gcode_is_unexpected(self) -> None:
+        outputs = {
+            "missing line": b"G28\n",
+            "missing newline": GCODE.rstrip(b"\n"),
+            "malformed JSON": b'G28\n; objects_info = {"objects":[\n',
+            "missing objects": b"G28\n; objects_info = {}\n",
+            "wrong root type": b"G28\n; objects_info = []\n",
+            "wrong objects type": b'G28\n; objects_info = {"objects":"model"}\n',
+        }
+        for name, gcode in outputs.items():
+            with self.subTest(name), self.assertLogs(app.LOGGER, "ERROR"):
+                response = await self.slice_with_output(gcode)
+                self.assertEqual(response.status, 502)
+                self.assertEqual(
+                    await response.json(),
+                    {"error": "PrusaSlicer produced unexpected G-code."},
+                )
+
+    async def test_reports_objects_missing_from_gcode_as_unprocessable(self) -> None:
+        response = await self.slice_with_output(b'G28\n; objects_info = {"objects":[]}\n')
+        self.assertEqual(response.status, 422)
+        self.assertEqual((await response.json())["error"], "Only 0 of 1 objects fit on the print bed.")
 
     async def test_reports_rejected_models_as_unprocessable(self) -> None:
         for returncode, message in (

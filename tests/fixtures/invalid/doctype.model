@@ -1,0 +1,3 @@
+<?xml version="1.0"?>
+<!DOCTYPE model [<!ENTITY unit "millimeter">]>
+<model unit="&unit;"/>

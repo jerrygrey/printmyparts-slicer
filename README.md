@@ -174,6 +174,13 @@ damaged or does not fit the printer. Unknown paths (`404`) and wrong methods
 | Unpacked 3MF contents used for slicing | 256 MiB |
 | Generated G-code | 100 MiB |
 | Concurrent slices | 1 |
+| Reading a 3MF | 60 seconds |
+| XML nesting in a 3MF | 100 levels |
+| Different XML names in a 3MF file | 10,000 |
+| Single XML tag or comment in a 3MF | 1 MiB |
+
+A 3MF that exceeds an XML or reading limit, or contains a DOCTYPE, is rejected
+with `400`.
 
 ## CI gates for agentic development
 

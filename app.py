@@ -6,6 +6,7 @@ import os
 import shutil
 import signal
 import tempfile
+import time
 import zipfile
 import zlib
 from pathlib import Path
@@ -26,6 +27,10 @@ BED_CENTER = "125,105"
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 64 * 1024
 MAX_UNPACKED_3MF_BYTES = 256 * 1024 * 1024
+MAX_3MF_XML_DEPTH = 100
+MAX_3MF_XML_NAMES = 10_000
+MAX_3MF_XML_TOKEN_BYTES = 1024 * 1024
+THREEMF_TIMEOUT_SECONDS = 60
 MAX_OUTPUT_BYTES = 100 * 1024 * 1024
 UPLOAD_TIMEOUT_SECONDS = 30
 UPLOAD_TIMEOUT_MESSAGE = "Upload exceeded the 30 second time limit."
@@ -140,7 +145,7 @@ def count_sliced_objects(gcode: bytes) -> int:
     return len(objects_info["objects"])
 
 
-def write_geometry_xml(source: IO[bytes], target: IO[bytes], placed_objects: PlacedObjects) -> None:
+def write_geometry_xml(source: IO[bytes], target: IO[bytes], placed_objects: PlacedObjects, deadline: float) -> None:
     kept_elements: list[bool] = []
     in_version = False
 
@@ -175,16 +180,35 @@ def write_geometry_xml(source: IO[bytes], target: IO[bytes], placed_objects: Pla
         if in_version:
             target.write(escape(data).encode())
 
+    def reject_doctype(*_: object) -> None:
+        raise ValueError("DOCTYPE declarations are not allowed")
+
     # PrusaSlicer matches prefixed names literally, so namespaces must stay unresolved.
-    parser = expat.ParserCreate()
+    seen_names: dict[str, str] = {}
+    parser = expat.ParserCreate(intern=seen_names)
+    parser.StartDoctypeDeclHandler = reject_doctype
     parser.StartElementHandler = start_element
     parser.EndElementHandler = end_element
     parser.CharacterDataHandler = character_data
-    parser.ParseFile(source)
+
+    bytes_read = 0
+    while chunk := source.read(CHUNK_SIZE):
+        parser.Parse(chunk)
+        bytes_read += len(chunk)
+        if len(kept_elements) > MAX_3MF_XML_DEPTH:
+            raise ValueError("XML elements are nested too deeply")
+        if len(seen_names) > MAX_3MF_XML_NAMES:
+            raise ValueError("XML has too many different names")
+        if bytes_read - parser.CurrentByteIndex > MAX_3MF_XML_TOKEN_BYTES:
+            raise ValueError("XML contains an oversized element")
+        if time.monotonic() > deadline:
+            raise ValueError("Reading it exceeded the time limit")
+    parser.Parse(b"", True)
 
 
 def write_geometry_3mf(source_path: Path, target_path: Path) -> int:
     placed_objects = PlacedObjects()
+    deadline = time.monotonic() + THREEMF_TIMEOUT_SECONDS
     with (
         zipfile.ZipFile(source_path) as source,
         zipfile.ZipFile(target_path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as target,
@@ -211,7 +235,7 @@ def write_geometry_3mf(source_path: Path, target_path: Path) -> int:
                 io.BufferedWriter(target_file, CHUNK_SIZE) as buffered_target,
             ):
                 placed_objects.model_path = f"/{name}"
-                write_geometry_xml(source_file, buffered_target, placed_objects)
+                write_geometry_xml(source_file, buffered_target, placed_objects, deadline)
     return placed_objects.count()
 
 

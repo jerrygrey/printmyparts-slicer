@@ -76,3 +76,5 @@ This file contains a growing ruleset that improves over time. **At session start
 3. [PROCESS] Always open a separate pull request for each unrelated change, on its own branch from `main` - because the user wants to review and merge changes independently.
 4. [CODE] Always keep test models in `tests/fixtures/`, never inline in test code - because the user wants test data separate from test logic.
 5. [CODE] Avoid dense inline Python such as multi-part comprehensions, nested expressions, and long chained calls; use plain loops and named steps instead - because the user finds them easier to read.
+6. [CODE] Always drop unprintable 3MF items before centering - because PrusaSlicer includes them in the layout it centers and pushes the real parts off the bed.
+7. [CODE] Always set `app.WORK_DIR` in the setup of each test class - because other test classes point it at a temporary directory that is already deleted.

@@ -1,4 +1,4 @@
-# PrintMyParts slicer
+# PrintMyParts Slicer
 
 Internal HTTP service that turns an STL or 3MF upload into G-code for the
 Original Prusa MK4. It wraps PrusaSlicer 2.9.2 in a locked-down container with

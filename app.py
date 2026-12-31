@@ -28,7 +28,7 @@ PRINTER_PROFILE = "Original Prusa MK4 0.4 nozzle"
 PRINT_PROFILE = "0.15mm SPEED @MK4 0.4"
 MATERIAL_PROFILE = "Prusament PLA @PG"
 BED_CENTER = "125,105"
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_UPLOAD_BYTES = 60 * 1024 * 1024
 MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 64 * 1024
 MAX_UNPACKED_3MF_BYTES = 256 * 1024 * 1024
 MAX_3MF_XML_DEPTH = 100
@@ -36,8 +36,8 @@ MAX_3MF_XML_NAMES = 10_000
 MAX_3MF_XML_TOKEN_BYTES = 1024 * 1024
 THREEMF_TIMEOUT_SECONDS = 60
 MAX_OUTPUT_BYTES = 100 * 1024 * 1024
-UPLOAD_TIMEOUT_SECONDS = 30
-UPLOAD_TIMEOUT_MESSAGE = "Upload exceeded the 30 second time limit."
+UPLOAD_TIMEOUT_SECONDS = 60
+UPLOAD_TIMEOUT_MESSAGE = "Upload exceeded the 60 second time limit."
 SLICE_TIMEOUT_SECONDS = 180
 TERMINATION_GRACE_SECONDS = 5
 MAX_CONCURRENT_SLICES = 1
@@ -414,7 +414,7 @@ async def slice_model(request: web.Request) -> web.Response:
     if content_length is None:
         return json_error(411, "Content-Length is required.")
     if content_length > MAX_REQUEST_BYTES:
-        return json_error(413, "Upload exceeds the 25 MiB file limit.", close=True)
+        return json_error(413, "Upload exceeds the 60 MiB file limit.", close=True)
     if request.content_type != "multipart/form-data":
         return json_error(415, "Content-Type must be multipart/form-data.")
 
@@ -462,7 +462,7 @@ async def save_upload(upload: Upload, target_path: Path) -> None:
                         break
                     upload_size += len(chunk)
                     if upload_size > MAX_UPLOAD_BYTES:
-                        raise SliceRequestError(json_error(413, "Upload exceeds the 25 MiB file limit.", close=True))
+                        raise SliceRequestError(json_error(413, "Upload exceeds the 60 MiB file limit.", close=True))
                     target.write(chunk)
 
             if upload_size == 0:

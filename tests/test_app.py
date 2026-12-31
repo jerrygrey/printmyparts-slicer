@@ -381,6 +381,22 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 400)
                 self.assertIn(reason, (await response.json())["error"])
 
+    async def test_rejects_assemblies_with_raised_parts(self) -> None:
+        for name, model in read_fixtures("assemblies/raised").items():
+            with self.subTest(name):
+                contents = threemf_data({THREEMF_MODEL_FILE: model})
+                response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
+                self.assertEqual(response.status, 422)
+                self.assertIn("parts at different heights", (await response.json())["error"])
+
+    def test_accepts_assemblies_with_level_parts(self) -> None:
+        source_path = Path(self.temp_dir.name) / "source.3mf"
+        target_path = Path(self.temp_dir.name) / "target.3mf"
+        for name, model in read_fixtures("assemblies/level").items():
+            with self.subTest(name):
+                source_path.write_bytes(threemf_data({THREEMF_MODEL_FILE: model}))
+                self.assertEqual(app.write_geometry_3mf(source_path, target_path), 2)
+
     async def test_3mf_processing_has_a_time_limit(self) -> None:
         contents = threemf_data(read_fixtures("settings_3mf"))
         with patch.object(app, "THREEMF_TIMEOUT_SECONDS", -1):

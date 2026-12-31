@@ -55,6 +55,8 @@ rebuilds it from an allowlist before slicing. It keeps geometry, placement, and
 volume types such as negative volumes. It drops embedded settings, custom
 G-code, object names, and painted features. If any printable object does not fit
 on the bed, the request fails with `422` instead of returning partial G-code.
+PrusaSlicer drops each part of an assembly to the bed separately, so an assembly
+whose parts do not all have the same lowest height is also rejected with `422`.
 
 **Isolation.** `docker-compose.yml` runs the service as a non-root user with a
 read-only root filesystem, no Linux capabilities, 2 CPUs, 2 GB of memory, and an
@@ -156,7 +158,7 @@ Errors from this endpoint are JSON with a single `error` field:
 | `411` | `Content-Length` is missing |
 | `413` | File is larger than 25 MiB |
 | `415` | Request is not `multipart/form-data`, or the file type is unsupported |
-| `422` | PrusaSlicer cannot load the model, a printable object does not fit on the bed, a part is too thin or small to print or has no printable first layer, or objects overlap |
+| `422` | PrusaSlicer cannot load the model, a printable object does not fit on the bed, a part is too thin or small to print or has no printable first layer, a 3MF assembly has parts at different heights, or objects overlap |
 | `500` | The service could not process the files |
 | `502` | PrusaSlicer failed, or produced missing, empty, unexpected, or oversized G-code |
 | `503` | Another slice is running, or PrusaSlicer is unavailable |
@@ -199,7 +201,7 @@ push to `main`:
 | **1. Pinned slicer** | The installed PrusaSlicer package is not exactly `2.9.2+dfsg-1` |
 | **2. Real slice** | PrusaSlicer cannot turn the cube fixture into G-code |
 | **3. Resolved presets** | PrusaSlicer's resolved config does not name the expected printer, print, and material presets |
-| **4. API tests** | Validation, error codes, timeouts, 3MF reduction, or slicer environment isolation break a test |
+| **4. API tests** | Validation, error codes, timeouts, 3MF reduction, slicer environment isolation, or the presets in the service's G-code break a test |
 
 Gates 1–3 are part of `docker build`. Gate 4 runs inside the built image with no
 network and the same restrictions as production.
@@ -211,9 +213,10 @@ produce G-code. The change looks plausible in review, but the build fails.
 **What CI does not prove**
 
 - The build and `app.py` define the slicer command separately, and most API tests
-  use a fake slicer process. Only object placement and missing objects are
-  tested with the real PrusaSlicer. Changing a preset or adding a slicer flag in
-  `app.py` can pass CI, so review those lines by hand.
+  use a fake slicer process. Only object placement, missing objects, and presets
+  are tested with the real PrusaSlicer. The preset test checks the three preset
+  names, layer height, and infill density. A slicer flag added in `app.py` that
+  changes any other setting can pass CI, so review those lines by hand.
 - Builds are not fully reproducible: the base image tag can change between
   runs.
 - A failing check blocks a merge only if branch protection requires the `test`

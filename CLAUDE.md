@@ -117,3 +117,4 @@ This file contains a growing ruleset that improves over time. **At session start
 6. [CODE] Always drop unprintable 3MF items before centering - because PrusaSlicer includes them in the layout it centers and pushes the real parts off the bed.
 7. [CODE] Always set `app.WORK_DIR` in the setup of each test class - because other test classes point it at a temporary directory that is already deleted.
 8. [CODE] Always limit a 3MF to 50 objects placed on the bed - because the user considers higher limits unnecessary.
+9. [CODE] Always reject 3MF assemblies whose parts have different lowest heights with `422` - because PrusaSlicer drops each part to the bed separately, and the user chose rejecting over merging parts.

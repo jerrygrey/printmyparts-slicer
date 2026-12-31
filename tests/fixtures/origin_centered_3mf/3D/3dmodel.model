@@ -32,7 +32,8 @@
   </resources>
   <build>
     <item objectid="1"/>
-    <item objectid="1" transform="1 0 0 0 1 0 0 0 1 40 0 0"/>
+    <item objectid="1" transform="1 0 0 0 1 0 0 0 1 40 0 0" printable="true"/>
     <item objectid="1" transform="1 0 0 0 1 0 0 0 1 400 0 0" printable="0"/>
+    <item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 400 0" printable="false"/>
   </build>
 </model>

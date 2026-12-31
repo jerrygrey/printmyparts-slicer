@@ -80,6 +80,10 @@ MODEL_ERROR_MESSAGES = (
     "Loading of a model file failed.",
     "The supplied file couldn't be read because it's empty",
     "All objects are outside of the print volume.",
+    "No layers were detected. You might want to repair your STL file(s) or check their size or thickness and retry.",
+    "The print is empty. The model is not printable with current print settings.",
+    "There is an object with no extrusions in the first layer.",
+    "The 3MF file does not contain a valid mesh.",
 )
 SLICE_SEMAPHORE_KEY = web.AppKey("slice_semaphore", asyncio.Semaphore)
 
@@ -94,8 +98,9 @@ def json_error(status: int, message: str, *, close: bool = False) -> web.Respons
 def slicer_error(stderr_path: Path, fallback: str) -> web.Response:
     detail = stderr_path.read_bytes()[-2048:].decode("utf-8", errors="replace").strip()
     detail = detail.replace(str(stderr_path.parent), "<workdir>")
-    if detail.endswith(MODEL_ERROR_MESSAGES):
-        return json_error(422, f"PrusaSlicer rejected the model: {detail[-1200:]}")
+    for message in MODEL_ERROR_MESSAGES:
+        if message in detail:
+            return json_error(422, f"PrusaSlicer rejected the model: {detail[-1200:]}")
     if detail:
         return json_error(502, f"PrusaSlicer failed: {detail[-1200:]}")
     return json_error(502, fallback)

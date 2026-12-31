@@ -259,13 +259,12 @@ class PlacedObjects:
 
 
 def count_sliced_objects(gcode: bytes) -> int:
-    marker_start = gcode.find(OBJECTS_INFO_MARKER)
-    if marker_start == -1:
-        return 0
-    start = marker_start + len(OBJECTS_INFO_MARKER)
+    start = gcode.index(OBJECTS_INFO_MARKER) + len(OBJECTS_INFO_MARKER)
     end = gcode.index(b"\n", start)
-    objects_info = json.loads(gcode[start:end])
-    return len(objects_info["objects"])
+    objects = json.loads(gcode[start:end])["objects"]
+    if not isinstance(objects, list):
+        raise TypeError("objects_info does not contain a list of objects")
+    return len(objects)
 
 
 def write_geometry_xml(source: IO[bytes], target: IO[bytes], placed_objects: PlacedObjects, deadline: float) -> None:
@@ -334,6 +333,7 @@ def write_geometry_xml(source: IO[bytes], target: IO[bytes], placed_objects: Pla
 def write_geometry_3mf(source_path: Path, target_path: Path) -> int:
     placed_objects = PlacedObjects()
     deadline = time.monotonic() + THREEMF_TIMEOUT_SECONDS
+    source_size = source_path.stat().st_size
     with (
         zipfile.ZipFile(source_path) as source,
         zipfile.ZipFile(target_path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as target,
@@ -348,6 +348,9 @@ def write_geometry_3mf(source_path: Path, target_path: Path) -> int:
                 raise zipfile.BadZipFile("Duplicate file in archive")
             if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                 raise zipfile.BadZipFile("Unsupported compression method")
+            # Seeking there would raise OSError, which is reported as a server error.
+            if not 0 <= entry.header_offset < source_size:
+                raise zipfile.BadZipFile("File offset is outside the archive")
             entries[name] = entry
             unpacked_size += entry.file_size
         if unpacked_size > MAX_UNPACKED_3MF_BYTES:
@@ -570,7 +573,11 @@ async def _slice_model(request: web.Request) -> web.Response:
                 )
 
             gcode = output_path.read_bytes()
-            sliced_object_count = count_sliced_objects(gcode)
+            try:
+                sliced_object_count = count_sliced_objects(gcode)
+            except (KeyError, TypeError, ValueError):
+                LOGGER.exception("PrusaSlicer produced unexpected G-code")
+                return json_error(502, "PrusaSlicer produced unexpected G-code.")
             if sliced_object_count < placed_object_count:
                 return json_error(
                     422,

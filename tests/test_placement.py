@@ -52,7 +52,7 @@ def object_centers(gcode: str) -> list[list[float]]:
 @unittest.skipUnless(shutil.which(app.SLICER_COMMAND), "PrusaSlicer is not installed")
 class PlacementTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_dir = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
         app.WORK_DIR = Path(self.temp_dir.name)
         self.client = TestClient(TestServer(app.create_app()))
         await self.client.start_server()

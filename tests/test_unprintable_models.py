@@ -1,3 +1,4 @@
+# pylint: disable=duplicate-code
 import shutil
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from aiohttp import FormData
 from aiohttp.test_utils import TestClient, TestServer
 
 import app
+
 
 UNPRINTABLE_DIR = Path(__file__).parent / "fixtures" / "unprintable"
 EXPECTED_ERRORS = {
@@ -19,7 +21,7 @@ EXPECTED_ERRORS = {
 @unittest.skipUnless(shutil.which(app.SLICER_COMMAND), "PrusaSlicer is not installed")
 class UnprintableModelTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_dir = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
         app.WORK_DIR = Path(self.temp_dir.name)
         self.client = TestClient(TestServer(app.create_app()))
         await self.client.start_server()

@@ -2,6 +2,7 @@ import asyncio
 import io
 import os
 import signal
+import struct
 import tempfile
 import threading
 import unittest
@@ -18,6 +19,12 @@ import app
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 THREEMF_MODEL_FILE = "3D/3dmodel.model"
+CENTRAL_ENTRY_SIGNATURE = b"PK\x01\x02"
+CENTRAL_ENTRY_HEADER_OFFSET_POSITION = 42
+END_RECORD_SIZE = 22
+END_RECORD_DIRECTORY_OFFSET_POSITION = 16
+ZIP64_EXTRA_FIELD_ID = 1
+ZIP64_OFFSET_MARKER = 0xFFFFFFFF
 GCODE = b'G28\n; objects_info = {"objects":[{"name":"model"}]}\n'
 
 
@@ -43,6 +50,29 @@ def threemf_data(files: dict[str, bytes], compression: int = zipfile.ZIP_DEFLATE
         for name, contents in files.items():
             archive.writestr(name, contents)
     return buffer.getvalue()
+
+
+def threemf_with_negative_file_offset() -> bytes:
+    contents = bytearray(threemf_data(read_fixtures("settings_3mf")))
+    # zipfile shifts every file offset back by the amount the directory offset is too large.
+    position = len(contents) - END_RECORD_SIZE + END_RECORD_DIRECTORY_OFFSET_POSITION
+    directory_offset = struct.unpack_from("<I", contents, position)[0]
+    struct.pack_into("<I", contents, position, directory_offset + 100_000)
+    return bytes(contents)
+
+
+def threemf_with_huge_file_offset() -> bytes:
+    entry = zipfile.ZipInfo(THREEMF_MODEL_FILE)
+    huge_offset = 2**63 - 1
+    entry.extra = struct.pack("<HHQ", ZIP64_EXTRA_FIELD_ID, 8, huge_offset)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(entry, read_fixtures("settings_3mf")[THREEMF_MODEL_FILE])
+    contents = bytearray(buffer.getvalue())
+    # The marker makes zipfile read the offset from the extra field instead.
+    position = contents.index(CENTRAL_ENTRY_SIGNATURE) + CENTRAL_ENTRY_HEADER_OFFSET_POSITION
+    struct.pack_into("<I", contents, position, ZIP64_OFFSET_MARKER)
+    return bytes(contents)
 
 
 class FakeProcess:
@@ -278,6 +308,36 @@ class SlicerApiTests(unittest.IsolatedAsyncioTestCase):
                 error = (await response.json())["error"]
                 self.assertIn("Invalid 3MF file", error)
                 self.assertIn(reason, error)
+
+    async def test_rejects_3mf_with_file_offsets_outside_the_archive(self) -> None:
+        uploads = {
+            "negative offset": threemf_with_negative_file_offset(),
+            "huge offset": threemf_with_huge_file_offset(),
+        }
+        for name, contents in uploads.items():
+            with self.subTest(name):
+                response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
+                self.assertEqual(response.status, 400)
+                self.assertEqual(
+                    (await response.json())["error"],
+                    "Invalid 3MF file: File offset is outside the archive.",
+                )
+
+    async def test_reports_full_disk_as_server_error(self) -> None:
+        contents = threemf_data(read_fixtures("settings_3mf"))
+        write_geometry_3mf = app.write_geometry_3mf
+
+        def write_to_full_disk(source_path: Path, _: Path) -> int:
+            return write_geometry_3mf(source_path, Path("/dev/full"))
+
+        with (
+            patch.object(app, "write_geometry_3mf", side_effect=write_to_full_disk),
+            self.assertLogs("slicer", "ERROR") as logs,
+        ):
+            response = await self.client.post("/v1/slice", data=upload_data("model.3mf", contents))
+        self.assertEqual(response.status, 500)
+        self.assertEqual((await response.json())["error"], "Unable to process the uploaded model.")
+        self.assertIn("No space left on device", logs.output[0])
 
     async def test_rejects_3mf_that_exceeds_parsing_limits(self) -> None:
         invalid_models = read_fixtures("invalid")

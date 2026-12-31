@@ -179,7 +179,7 @@ retry a `422`, because the model itself is the problem. Unknown paths (`404`) an
 | Different XML names in a 3MF file | 10,000 |
 | Single XML tag or comment in a 3MF | 1 MiB |
 | Objects, components, and build items listed in a 3MF | 10,000 in total |
-| Objects a 3MF places on the bed, counting each assembly part | 1,000 |
+| Objects a 3MF places on the bed, counting each assembly part | 50 |
 
 A 3MF that exceeds an XML, object, or reading limit, or contains a DOCTYPE, is
 rejected with `400`.

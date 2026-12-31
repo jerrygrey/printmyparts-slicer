@@ -156,7 +156,7 @@ Errors from this endpoint are JSON with a single `error` field:
 | `400` | Malformed multipart body, missing or empty file, extra part, or invalid 3MF |
 | `408` | Upload took longer than 30 seconds |
 | `411` | `Content-Length` is missing |
-| `413` | File is larger than 25 MiB |
+| `413` | File is larger than 60 MiB |
 | `415` | Request is not `multipart/form-data`, or the file type is unsupported |
 | `422` | PrusaSlicer cannot load the model, a printable object does not fit on the bed, a part is too thin or small to print or has no printable first layer, a 3MF assembly has parts at different heights, or objects overlap |
 | `500` | The service could not process the files |
@@ -172,7 +172,7 @@ retry a `422`, because the model itself is the problem. Unknown paths (`404`) an
 
 | Limit | Value |
 | --- | --- |
-| Uploaded file | 25 MiB |
+| Uploaded file | 60 MiB |
 | Unpacked 3MF contents used for slicing | 256 MiB |
 | Generated G-code | 100 MiB |
 | Concurrent slices | 1 |

@@ -24,7 +24,10 @@ Touch only required files—never refactor working adjacent code or run unreques
 Note unrelated bugs or improvements in your response or a `TODO`; do not alter unrelated code.
 
 ### Git & PR workflow
-Create a feature branch and open a Pull Request for review when completing changes—never push directly to `main`.
+- Create a feature branch and open a Pull Request for review and approval when completing changes.
+- Never push directly to `main`. Delete unused branches after the work is completed.
+- Always open a new Pull Request for each separate piece of work, never add it to an open one.
+- No AI attribution trailers (Co-Authored-By or similar).
 
 ### Dependency hygiene
 Register any new package ecosystem (e.g., `pip`, `docker`, `terraform`, `github-actions`) in `.github/dependabot.yml` for automated security updates.
